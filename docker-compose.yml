@@ -59,6 +59,9 @@ services:
         VITE_CONVEX_URL: ${CONVEX_PUBLIC_URL:-http://localhost:3210}
     container_name: market-radar-web
     restart: unless-stopped
+    environment:
+      # The page of the phone reads Convex from here, never from the browser.
+      CONVEX_URL: http://backend:3210
     ports:
       - '${BIND_ADDRESS:-0.0.0.0}:3100:3000'
     depends_on:
@@ -102,6 +105,7 @@ services:
       # Alerts on the phone (empty = none)
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOPIC: ${NTFY_TOPIC:-}
+      PHONE_BASE_URL: ${PHONE_BASE_URL:-}
       TZ: ${TZ:-Europe/Paris}
     depends_on:
       backend:

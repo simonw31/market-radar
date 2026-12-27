@@ -10,7 +10,7 @@ import { checkInbox, credentials, inboxWatchEnabled } from './inbox-watcher'
 import { depositDraft, PermanentError } from './mail-draft'
 import { checkOfferMails, offerMailsEnabled, offerMailSources } from './offer-mails'
 import { sendWeeklyReport, smtpConfiguration } from './report-email'
-import { phoneConfigured, pushToPhone } from './phone'
+import { drawToken, phoneBase, phoneConfigured, pushToPhone } from './phone'
 import { createScheduler, paceFromEnv } from './scheduler'
 import { withWriteRetry } from './scrape-ca-cib'
 import { observeRuns, runSource, scrapeAll, sources, type ScrapeProgress } from './scrape-all'
@@ -335,13 +335,22 @@ async function roundsTick() {
   }
 }
 
+const phonePages = phoneBase()
+/** Where the notification leads: the page of the offer, else the job ad. */
+async function clickOf(alert: { id: Id<'alerts'>; page: boolean; url?: string }) {
+  if (!phonePages || !alert.page) return alert.url
+  const { token, hash } = drawToken()
+  await client.mutation(api.alerts.openPage, { id: alert.id, hash })
+  return `${phonePages}/m/${token}`
+}
+
 let alerting = false
 async function alertsTick() {
   if (alerting) return
   alerting = true
   try {
     for (const alert of await client.mutation(api.alerts.tick, { phone: phoneConfigured() })) {
-      const ok = await pushToPhone(alert).then(
+      const ok = await clickOf(alert).then((url) => pushToPhone({ ...alert, url })).then(
         () => true,
         (error) => {
           console.error('Alerte non envoyée au téléphone, nouvel essai plus tard :', error instanceof Error ? error.message : error)

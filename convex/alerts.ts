@@ -6,6 +6,7 @@ import { healthText, returnText } from './lib/alertText'
 import { quietOf, sharedSettings } from './lib/alertSettings'
 import { isQuiet, parisTime } from './lib/clock'
 import { resumeRebuilds } from './lib/matching'
+import { addLink } from './lib/phoneLinks'
 import { silentSources } from './lib/sourceHealth'
 import { sourceLabel } from './lib/sources'
 
@@ -55,7 +56,6 @@ export const tick = mutation({
     const changes: { lastDigestAt?: number; lastHealthDay?: string; phoneConfigured?: boolean } = {}
     if (state?.phoneConfigured !== phone) changes.phoneConfigured = phone
     if (!isQuiet(now, quietOf(settings))) {
-
       await summarize(ctx, now)
 
       if (now - (state?.lastDigestAt ?? 0) >= HOUR) {
@@ -88,9 +88,24 @@ export const tick = mutation({
     for (const alert of due) {
       if (!phone || !settings.phoneEnabled) await ctx.db.patch(alert._id, { push: 'sans_telephone' })
       else if (now - alert.at > PUSH_GIVE_UP) await ctx.db.patch(alert._id, { push: 'abandonnee' })
-      else out.push({ id: alert._id, kind: alert.kind, ...alert.phone })
+      else out.push({ id: alert._id, kind: alert.kind, page: Boolean(alert.profileId && alert.jobIds.length === 1), ...alert.phone })
     }
     return out
+  },
+})
+
+/**
+ * Opens the page of one offer to the phone. The worker draws the token and only gives its
+ * fingerprint: no function ever returns a token, and the database does not hold any.
+ */
+export const openPage = mutation({
+  args: { id: v.id('alerts'), hash: v.string() },
+  handler: async (ctx, { id, hash }) => {
+    const alert = await ctx.db.get(id)
+    const jobId = alert?.jobIds[0]
+    if (alert?.push !== 'a_envoyer' || !alert.profileId || !jobId || alert.jobIds.length !== 1) throw new Error('Alerte sans fiche')
+    await addLink(ctx, { hash, profileId: alert.profileId, jobId })
+    return null
   },
 })
 

@@ -1,3 +1,5 @@
+import { createHash, randomBytes } from 'node:crypto'
+
 // Notifications on the phone through ntfy (https://ntfy.sh or self-hosted). Whoever runs the
 // server and whoever knows the topic can read them: callers only pass what job ads say in public.
 
@@ -11,7 +13,7 @@ export type PhoneAlert = {
   links: Array<{ label: string; url: string }>
 }
 
-const TAGS: Record<string, string> = { offre: 'briefcase', groupe: 'briefcase', resume: 'inbox_tray', sante: 'warning', reponse: 'envelope' }
+const TAGS: Record<string, string> = { offre: 'briefcase', groupe: 'briefcase', resume: 'inbox_tray', sante: 'warning', reponse: 'envelope', prete: 'white_check_mark', preparation_erreur: 'warning' }
 /** ntfy turns longer messages into attachments. */
 const MAX_BYTES = 3_800
 
@@ -26,6 +28,21 @@ function shorten(text: string) {
   const bytes = Buffer.from(text)
   if (bytes.length <= MAX_BYTES) return text
   return `${bytes.subarray(0, MAX_BYTES).toString().replace(/\uFFFD+$/, '')}…`
+}
+
+/** Where the phone reaches the web app. Empty or wrong: the alert opens the job ad. */
+export function phoneBase(value = process.env.PHONE_BASE_URL) {
+  const text = value?.trim()
+  if (!text) return undefined
+  if (/^https?:\/\//i.test(text) && URL.canParse(text)) return text.replace(/\/+$/, '')
+  console.warn('PHONE_BASE_URL doit commencer par http:// ou https:// : les alertes ouvriront l’annonce')
+  return undefined
+}
+
+/** 192 random bits. Only the fingerprint goes to the database. */
+export function drawToken() {
+  const token = randomBytes(24).toString('base64url')
+  return { token, hash: createHash('sha256').update(token).digest('hex') }
 }
 
 export function phonePayload(alert: PhoneAlert, topic: string) {

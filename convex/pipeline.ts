@@ -1,16 +1,20 @@
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
-import { internalMutation, mutation, query, type QueryCtx } from './_generated/server'
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import { deleteFiles, MAX_FILES, MAX_TOTAL_BYTES } from './drafts'
 import { insertAlert, markAlerted } from './lib/alerting'
 import { alertSettings as settingsOf, checkSettings, storedSettings } from './lib/alertSettings'
 import { activationText, webUrl } from './lib/alertText'
 import { EMAIL_PATTERN } from './lib/application'
 import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
+import { missionSummary } from './lib/missionSummary'
+import { openLink } from './lib/phoneLinks'
+import { askPreparation, cancelPreparation, isMacOnline, latestPreparation, macSeen, macWork, movePreparation } from './lib/preparations'
 import { loadProfile, loadProfiles } from './lib/profiles'
 import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
 import { sourceDirectory } from './lib/sources'
+import { timelineOf } from './lib/timeline'
 import { followUpFrom, isReply, isStage, OUTCOMES, STAGES } from './lib/tracking'
 
 // What the Mac reads and writes: offers to sort, alerts, health and tracking.
@@ -73,38 +77,43 @@ export const feed = query({
   },
 })
 
+async function readOffer(ctx: QueryCtx, profileId: string, id: string) {
+  const jobId = ctx.db.normalizeId('jobs', id)
+  const job = jobId ? await ctx.db.get(jobId) : null
+  if (!job) return null
+  const row = await ctx.db
+    .query('matches')
+    .withIndex('by_profile_job', (q) => q.eq('profileId', profileId).eq('jobId', job._id))
+    .unique()
+  const description = (await descriptionOf(ctx, job._id)) || (job.description ?? '')
+  const profile = await loadProfile(ctx, profileId)
+  const terms = job.terms ?? termsOf(job, description)
+  const values = row ?? ({ ...describeOffer({ ...job, terms }, profile), profileId, triage: 'nouveau' } satisfies OfferRow)
+  return { job, profile, terms, description, offer: toOffer(values, await trackingIdFor(ctx, profileId, job._id)) }
+}
+
 export const offer = query({
   args: { profileId: v.string(), jobId: v.string() },
   handler: async (ctx, args) => {
-    const jobId = ctx.db.normalizeId('jobs', args.jobId)
-    const job = jobId ? await ctx.db.get(jobId) : null
-    if (!job) return null
-    const row = await ctx.db
-      .query('matches')
-      .withIndex('by_profile_job', (q) => q.eq('profileId', args.profileId).eq('jobId', job._id))
-      .unique()
-    const description = (await descriptionOf(ctx, job._id)) || (job.description ?? '')
-    const values =
-      row ??
-      ({
-        ...describeOffer({ ...job, terms: job.terms ?? termsOf(job, description) }, await loadProfile(ctx, args.profileId)),
-        profileId: args.profileId,
-        triage: 'nouveau',
-      } satisfies OfferRow)
-    return { ...toOffer(values, await trackingIdFor(ctx, args.profileId, job._id)), description }
+    const found = await readOffer(ctx, args.profileId, args.jobId)
+    return found && { ...found.offer, description: found.description }
   },
 })
+
+async function decide(ctx: MutationCtx, profileId: string, id: string, decision: string) {
+  const jobId = ctx.db.normalizeId('jobs', id)
+  const job = jobId ? await ctx.db.get(jobId) : null
+  if (!job) throw new Error('Offre introuvable')
+  const sorter = await createSorter(ctx, profileId)
+  if (!sorter.active) throw new Error('Ce profil n’a pas de disponibilités réglées')
+  await sorter.sort(job, { decision })
+  await sorter.flush()
+}
 
 export const triage = mutation({
   args: { profileId: v.string(), jobId: v.string(), decision: decisionValidator },
   handler: async (ctx, args) => {
-    const jobId = ctx.db.normalizeId('jobs', args.jobId)
-    const job = jobId ? await ctx.db.get(jobId) : null
-    if (!job) throw new Error('Offre introuvable')
-    const sorter = await createSorter(ctx, args.profileId)
-    if (!sorter.active) throw new Error('Ce profil n’a pas de disponibilités réglées')
-    await sorter.sort(job, { decision: args.decision })
-    await sorter.flush()
+    await decide(ctx, args.profileId, args.jobId, args.decision)
     return null
   },
 })
@@ -151,6 +160,87 @@ export const rebuild = internalMutation({
     const top = best.filter((row) => row.score >= minScore)
     await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })
     await markAlerted(ctx, top.filter((row) => !row.alertedAt))
+    return null
+  },
+})
+
+// --- Phone and Mac -----------------------------------------------------------
+
+// The page of the phone (src/routes/m.$token.ts) shows one offer. Its token gives no other right.
+
+async function linkOrThrow(ctx: QueryCtx, token: string) {
+  const link = await openLink(ctx, token)
+  if (!link) throw new ConvexError({ code: 'lien', message: 'Ce lien ne marche plus' })
+  return link
+}
+
+export const phoneOffer = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const link = await openLink(ctx, token)
+    const found = link && (await readOffer(ctx, link.profileId, link.jobId))
+    if (!found) return null
+    const preparation = await latestPreparation(ctx, link)
+    return {
+      offer: found.offer,
+      summary: missionSummary(found.description),
+      macOnline: await isMacOnline(ctx, link.profileId),
+      preparation: preparation && { status: preparation.status, at: preparation.at, message: preparation.message ?? null },
+      // For the two bars of the page.
+      timeline: timelineOf(found.job, found.terms, found.profile),
+    }
+  },
+})
+
+export const phoneTriage = mutation({
+  args: { token: v.string(), decision: decisionValidator },
+  handler: async (ctx, { token, decision }) => {
+    const link = await linkOrThrow(ctx, token)
+    await decide(ctx, link.profileId, link.jobId, decision)
+    return null
+  },
+})
+
+const REFUSALS = { mac: 'Ton Mac est fermé', limite: 'Assez de préparations pour aujourd’hui' }
+
+export const phonePrepare = mutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const refusal = await askPreparation(ctx, await linkOrThrow(ctx, token))
+    if (refusal) throw new ConvexError({ code: refusal, message: REFUSALS[refusal] })
+    return null
+  },
+})
+
+export const phoneCancel = mutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    await cancelPreparation(ctx, await linkOrThrow(ctx, token))
+    return null
+  },
+})
+
+/** Every 30 s from the companion: "the Mac is on", and what it has to prepare. */
+export const macSync = mutation({
+  args: { profileId: v.string() },
+  handler: async (ctx, { profileId }) => {
+    if (!(await loadProfiles(ctx)).some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
+    await macSeen(ctx, profileId)
+    return await macWork(ctx, profileId)
+  },
+})
+
+export const updatePreparation = mutation({
+  args: {
+    requestId: v.string(),
+    status: v.union(v.literal('en_cours'), v.literal('prete'), v.literal('erreur')),
+    message: v.optional(v.string()),
+  },
+  handler: async (ctx, { requestId, status, message }) => {
+    const id = ctx.db.normalizeId('preparations', requestId)
+    const request = id ? await ctx.db.get(id) : null
+    if (!request) throw new Error('Demande introuvable')
+    await movePreparation(ctx, request, status, message)
     return null
   },
 })

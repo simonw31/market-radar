@@ -230,6 +230,10 @@ L'activation envoie un seul résumé des offres déjà connues, puis :
 
 **Téléphone** : `NTFY_URL` et `NTFY_TOPIC` dans `.env`, puis `docker compose up -d worker`. Le sujet ntfy sert de mot de passe : choisis un nom long et aléatoire. Les notifications ne contiennent que des informations publiques des annonces.
 
+`PHONE_BASE_URL` est l'adresse par laquelle le téléphone atteint le port 3100, chez toi comme dehors (celle de Tailscale, par exemple). Un appui sur l'alerte d'une offre ouvre alors sa fiche, `/m/<jeton>` : la garder, l'écarter, ou demander au Mac de préparer le CV et la lettre. Le bouton « Annonce » de l'alerte ouvre toujours l'annonce d'origine, même si le serveur est injoignable. Le lien vaut 30 jours, pour une seule offre, et la base n'en garde que l'empreinte. Sans cette variable, l'appui ouvre l'annonce.
+
+Le Mac n'est jamais ouvert au réseau : son compagnon appelle `pipeline:macSync` toutes les 30 secondes et rend compte par `pipeline:updatePreparation`.
+
 **Alertes emploi reçues par mail** : si le lecteur de boîte mail est actif, les offres des alertes LinkedIn et des alertes des sites Workday suivis (Airbus, Deloitte, Renault, Michelin, Air Liquide, Edenred, Pernod Ricard, Unibail-Rodamco-Westfield) rejoignent le même tri. Tout est lu dans le mail, en lecture seule : aucune page LinkedIn n'est ouverte. Une offre déjà vue sur le site de l'entreprise n'est pas comptée deux fois. Sans description, l'offre est jugée sur son titre, qui doit dire « stage » ou « alternance ». `OFFER_MAILS_ENABLED=false` désactive cette lecture. Pour ajouter un expéditeur : `alertSenders` dans `scripts/offer-mails.ts`.
 
 **Source fermée ou bloquée** : la déclarer évite les alertes de panne. Elle reste interrogée environ deux fois par jour, et la déclaration tombe d'elle-même dès qu'elle rend de nouveau des offres.

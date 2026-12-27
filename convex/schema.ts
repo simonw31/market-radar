@@ -268,7 +268,7 @@ export default defineSchema({
     .index('by_summary', ['summaryAt']),
   alerts: defineTable({
     at: v.number(),
-    // offre | groupe | resume | sante | reponse
+    // offre | groupe | resume | sante | reponse | prete | preparation_erreur
     kind: v.string(),
     title: v.string(),
     body: v.string(),
@@ -289,10 +289,37 @@ export default defineSchema({
     replies: v.optional(v.number()),
     // One offer that does not fit the dates, but too good to miss.
     outOfDates: v.optional(v.boolean()),
+    // Alert about one offer: whose page the phone opens.
+    profileId: v.optional(v.string()),
   })
     .index('by_at', ['at'])
     .index('by_kind_at', ['kind', 'at'])
     .index('by_push', ['push', 'pushAt']),
+  // Link to one offer, sent to the phone. Only the fingerprint of its token is kept here.
+  phoneLinks: defineTable({
+    hash: v.string(),
+    profileId: v.string(),
+    jobId: v.id('jobs'),
+    expiresAt: v.number(),
+  })
+    .index('by_hash', ['hash'])
+    .index('by_expires', ['expiresAt']),
+  // CV and letter asked from the phone, done by the Mac.
+  preparations: defineTable({
+    profileId: v.string(),
+    jobId: v.id('jobs'),
+    // demandee | en_cours | prete | erreur | annulee
+    status: v.string(),
+    requestedAt: v.number(),
+    // Last change of status or message.
+    at: v.number(),
+    message: v.optional(v.string()),
+  })
+    .index('by_offer', ['profileId', 'jobId', 'requestedAt'])
+    .index('by_status', ['profileId', 'status', 'at'])
+    .index('by_requested', ['profileId', 'requestedAt']),
+  // Last sign of life of the companion on the Mac.
+  macState: defineTable({ profileId: v.string(), seenAt: v.number() }).index('by_profile', ['profileId']),
   // Thresholds and quiet hours, per profile. Absent: see DEFAULT_ALERTS.
   alertSettings: defineTable({
     profileId: v.string(),
