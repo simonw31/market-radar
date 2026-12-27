@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import { deleteFiles, MAX_FILES, MAX_TOTAL_BYTES } from './drafts'
 import { insertAlert, markAlerted } from './lib/alerting'
-import { alertSettings as settingsOf, checkSettings, storedSettings } from './lib/alertSettings'
+import { alertSettings as settingsOf, checkSettings, deservesAlert, storedSettings } from './lib/alertSettings'
 import { activationText, webUrl } from './lib/alertText'
 import { EMAIL_PATTERN } from './lib/application'
 import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
@@ -151,13 +151,13 @@ export const rebuild = internalMutation({
     await ctx.db.patch(state._id, { activatedAt: now })
     const { counts } = (await ctx.db.get(state._id)) ?? state
     if (!counts.a_trier) return null
-    const { minScore } = await settingsOf(ctx, args.profileId)
+    const settings = await settingsOf(ctx, args.profileId)
     const best = await ctx.db
       .query('matches')
       .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier'))
       .order('desc')
       .take(300)
-    const top = best.filter((row) => row.score >= minScore)
+    const top = best.filter((row) => deservesAlert(row, settings))
     await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })
     await markAlerted(ctx, top.filter((row) => !row.alertedAt))
     return null

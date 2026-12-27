@@ -45,7 +45,12 @@ export async function sharedSettings(ctx: QueryCtx) {
 const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
 export const quietOf = (settings: AlertSettings): Quiet => ({ start: minutes(settings.quietStart), end: minutes(settings.quietEnd) })
 
-export function deservesAlert(offer: { fit: string; score: number }, settings: AlertSettings) {
+/** Read in a job alert email: no description, so the title alone gives the score (68 at most on real offers). */
+export const fromMail = (offer: { channel: string }) => offer.channel !== 'site'
+
+export function deservesAlert(offer: { fit: string; score: number; channel: string }, settings: AlertSettings) {
+  // 60 % of the threshold (75 gives 45), and only when the dates may fit.
+  if (fromMail(offer)) return offer.fit !== 'ne_colle_pas' && offer.score * 5 >= settings.minScore * 3
   if (offer.fit !== 'ne_colle_pas') return offer.score >= settings.minScore
   return settings.outOfDatesEnabled && offer.score >= Math.max(settings.minScore, settings.outOfDatesMinScore)
 }

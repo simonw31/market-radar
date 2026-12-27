@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { api } from '../convex/_generated/api'
+import { DEFAULT_ALERTS, deservesAlert } from '../convex/lib/alertSettings'
 import { sameOffer } from '../convex/lib/duplicates'
+import { createSorter } from '../convex/lib/matching'
 import { isOfferAlert, readOfferMail, readWorkdayLink } from '../scripts/offer-mails'
 import { availabilities, database, DAY, HOUR, MINUTE, MORNING, offer, profile, PROFILE, type Database } from './convex'
 
@@ -118,7 +120,7 @@ describe('offres lues par mail', () => {
   })
   afterEach(() => mock.timers.reset())
 
-  it('résume les premiers mails, puis alerte tout de suite', async () => {
+  it('résume les premiers mails, puis alerte dans l’heure', async () => {
     const before = (await alerts()).length
     await record(mailOffer('1', { company: 'Exemple' }))
     await record(mailOffer('2', { company: 'Autre' }))
@@ -131,6 +133,7 @@ describe('offres lues par mail', () => {
     // Four days without any email is not an outage.
     at(MORNING + 4 * DAY)
     assert.equal(await record(mailOffer('3', { company: 'Encore' }), mailOffer('4', { company: 'Encore' })), 1)
+    await db.mutation(api.alerts.tick, { phone: false })
     const last = (await alerts()).pop()
     assert.equal(last?.kind, 'offre')
     const [item] = (await feed()).items.filter((row) => row.company === 'Encore')
@@ -174,6 +177,125 @@ describe('offres lues par mail', () => {
     // The next email repeats it: still nothing new.
     assert.equal(await record(mailOffer('6')), 0)
     assert.equal((await feed()).items.length, 1)
+  })
+
+  describe('seuil des offres lues par mail', () => {
+    const tick = () => db.mutation(api.alerts.tick, { phone: true })
+    const low = { techScore: 2, marketScore: 2, fitScore: 1, totalScore: 46 }
+    const known = () => offer('deja', { title: 'Stage Analyste Conformité' })
+    const from = async (time: number) => (await db.query(api.pipeline.alerts, { after: time })).filter((alert) => alert.kind !== 'sante')
+    const minScore = (value: number) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, minScore: value })
+    const START = MORNING + 3 * HOUR
+
+    // The first emails are gathered in one summary: they are over here.
+    beforeEach(async () => {
+      await record(mailOffer('ancienne', { company: 'Ancienne', ...low }))
+      at(MORNING + 16 * MINUTE)
+      await tick()
+      at(START)
+    })
+
+    it('compare à 60 % du seuil général', () => {
+      const mail = (score: number, minScore: number, fit = 'a_verifier', channel = 'linkedin') =>
+        deservesAlert({ score, fit, channel }, { ...DEFAULT_ALERTS, minScore, outOfDatesMinScore: 0 })
+      assert.deepEqual([mail(45, 75), mail(44, 75), mail(45, 75, 'colle', 'mail'), mail(45, 75, 'colle', 'site')], [true, false, true, false])
+      assert.deepEqual([mail(48, 80), mail(47, 80)], [true, false])
+      assert.equal(mail(100, 75, 'ne_colle_pas'), false)
+    })
+
+    it('attend le groupe horaire, même dans la zone préférée', async () => {
+      await record(mailOffer('a', { company: 'Exemple', ...low }), mailOffer('b', { company: 'Autre', ...low }))
+      assert.equal((await from(START - 1)).length, 0)
+      const pushes = await tick()
+      const [group, ...rest] = await from(START - 1)
+      assert.deepEqual([group?.kind, group?.jobIds.length, rest.length], ['groupe', 2, 0])
+      assert.equal(pushes.find((push) => push.kind === 'groupe')?.urgent, false)
+      at(START + 20 * MINUTE)
+      await record(mailOffer('c', { company: 'Encore', ...low }))
+      await tick()
+      assert.equal((await from(START + MINUTE)).length, 0)
+      at(START + 61 * MINUTE)
+      await tick()
+      assert.equal((await from(START + MINUTE)).length, 1)
+    })
+
+    it('suit le réglage du seuil', async () => {
+      await minScore(100)
+      await record(mailOffer('a', { company: 'Exemple', ...low }))
+      await tick()
+      assert.equal((await from(START - 1)).length, 0)
+    })
+
+    it('attend la fin des heures calmes', async () => {
+      const night = MORNING + 14 * HOUR // midnight in Paris
+      at(night)
+      await record(mailOffer('a', { company: 'Exemple', ...low }))
+      await tick()
+      at(night + 7 * HOUR - MINUTE)
+      await tick()
+      assert.equal((await from(START - 1)).length, 0)
+      at(night + 7 * HOUR + MINUTE)
+      await tick()
+      assert.equal((await from(START - 1)).length, 1)
+    })
+
+    it('n’alerte pas hors dates, même très bien notée', async () => {
+      await record(mailOffer('a', { company: 'Exemple', title: 'Stage 6 mois Data Analyst - janvier 2028' }))
+      await tick()
+      assert.equal((await db.query(api.pipeline.feed, { profileId: PROFILE, view: 'hors_dates' })).items.length, 1)
+      assert.equal((await from(START - 1)).length, 0)
+    })
+
+    it('ne signale pas une seconde fois l’offre vue ensuite sur le site', async () => {
+      await record(mailOffer('a', low))
+      await tick()
+      assert.equal((await from(START - 1)).length, 1)
+      at(START + 2 * HOUR)
+      await site(known(), offer('site', { title: 'Stage - Data Analyst Risques (H/F)' }))
+      await tick()
+      assert.equal((await from(START - 1)).length, 1)
+    })
+
+    it('applique la règle normale à l’offre vue ensuite sur le site, si elle n’avait rien déclenché', async () => {
+      await minScore(100)
+      await record(mailOffer('a', low))
+      await tick()
+      assert.equal((await from(START - 1)).length, 0)
+      await minScore(75)
+      // Sorted again meanwhile: still not announced, still not lost.
+      await db.run(async (ctx) => {
+        const sorter = await createSorter(ctx)
+        for (const job of await ctx.db.query('jobs').collect()) await sorter.sort(job, { quiet: true })
+        await sorter.flush()
+      })
+      at(START + 2 * HOUR)
+      await site(known(), offer('site', { title: 'Stage - Data Analyst Risques (H/F)' }))
+      const [alert, ...rest] = await from(START - 1)
+      assert.deepEqual([alert?.kind, rest.length], ['offre', 0])
+    })
+
+    it('ne déclenche rien pour une offre mail déjà connue', async () => {
+      // As at deployment: known, listed, never announced.
+      await minScore(100)
+      await record(mailOffer('a', { company: 'Exemple', ...low }))
+      await minScore(75)
+      await record(mailOffer('a', { company: 'Exemple', ...low }))
+      const [row] = (await feed()).items.filter((item) => item.company === 'Exemple')
+      assert.ok(row && row.score >= 45 && row.score < 60, 'au-dessus du nouveau seuil')
+      const sortAll = (values: object) =>
+        db.run(async (ctx) => {
+          const sorter = await createSorter(ctx)
+          for (const job of await ctx.db.query('jobs').collect()) await sorter.sort({ ...job, ...values })
+          await sorter.flush()
+        })
+      await sortAll({ active: false })
+      await sortAll({ active: true })
+      await db.mutation(api.jobs.finishRun, { runId: await db.mutation(api.jobs.startRun, { sourceKey: 'linkedin' }), sourceKey: 'linkedin', discovered: 1, relevant: 1 })
+      await tick()
+      at(START + 2 * HOUR)
+      await tick()
+      assert.equal((await from(START - 1)).length, 0)
+    })
   })
 
   it('retire une offre dont aucun mail ne parle plus depuis un mois', async () => {
