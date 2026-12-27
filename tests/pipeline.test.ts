@@ -172,14 +172,14 @@ describe('alertes', () => {
     await activate()
     const settings = () => db.query(api.pipeline.alertSettings, { profileId: PROFILE })
     const save = (values: object) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, ...values })
-    assert.deepEqual(await settings(), { minScore: 75, outOfDatesEnabled: true, outOfDatesMinScore: 85, quietStart: '22:00', quietEnd: '07:00', phoneEnabled: true, reviewEnabled: true, phoneConfigured: false })
+    assert.deepEqual(await settings(), { minScore: 75, unreviewedMinScore: 75, outOfDatesEnabled: true, outOfDatesMinScore: 85, quietStart: '22:00', quietEnd: '07:00', phoneEnabled: true, reviewEnabled: true, phoneConfigured: false })
     await tick(true)
     assert.equal((await settings()).phoneConfigured, true)
-    for (const wrong of [{ minScore: 101 }, { outOfDatesMinScore: -1 }, { quietStart: '7:00' }, { quietEnd: '24:00' }]) await assert.rejects(save(wrong), /attendu/)
+    for (const wrong of [{ minScore: 101 }, { unreviewedMinScore: -1 }, { unreviewedMinScore: 101 }, { outOfDatesMinScore: -1 }, { quietStart: '7:00' }, { quietEnd: '24:00' }]) await assert.rejects(save(wrong), /attendu/)
     await assert.rejects(db.mutation(api.pipeline.saveAlertSettings, { profileId: 'autre', minScore: 10 }), /Profil introuvable/)
 
     // 11:00 in Paris, in quiet hours that end at 11:30.
-    assert.equal(await save({ minScore: 10, quietStart: '10:30', quietEnd: '11:30', phoneEnabled: false }), null)
+    assert.equal(await save({ unreviewedMinScore: 10, quietStart: '10:30', quietEnd: '11:30', phoneEnabled: false }), null)
     at(MORNING + HOUR)
     await collect([offer('connue'), second('modeste')])
     await tick(true)
