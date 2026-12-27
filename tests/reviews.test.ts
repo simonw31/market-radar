@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { api, internal } from '../convex/_generated/api'
 import { fingerprint } from '../convex/lib/phoneLinks'
 import { REVIEWS_PER_DAY, textHash } from '../convex/lib/reviews'
+import { compileProfile } from '../convex/lib/scoring'
 import { availabilities, database, HOUR, MINUTE, MORNING, offer, profile, PROFILE, second, type Database } from './convex'
 
 let db: Database
@@ -172,8 +173,10 @@ describe('avis de Claude', () => {
     assert.match(raised?.review?.reason ?? '', /^Très bien\. x/)
     assert.equal((await feed()).items[0]?.title, `${good} a`)
     await save(`${good} b`, { score: 20 })
-    assert.equal(await find(`${good} b`), undefined)
-    assert.equal((await feed()).counts.a_trier, 3)
+    // Lowered, it stays in the list, at the end.
+    const items = (await feed()).items
+    assert.deepEqual([items.at(-1)?.title, items.at(-1)?.score, items.at(-1)?.priority], [`${good} b`, 20, 'P3'])
+    assert.equal((await feed()).counts.a_trier, 4)
     assert.equal((await find(`${good} connue`))?.ruleScore, 100)
   })
 
@@ -203,6 +206,30 @@ describe('avis de Claude', () => {
     assert.equal((await find(`${good} c`))?.fit, 'colle')
   })
 
+  it('dit ce qui a corrigé les dates, et le verdict d’avant', async () => {
+    await collect([second('a'), second('b', { description: 'Une belle équipe. Durée : idéalement l’été.' })])
+    await save(`${good} a`, { datesFit: 'ne_colle_pas', datesQuote: 'absent du texte' })
+    const plain = (await find(`${good} a`))?.review
+    assert.deepEqual([plain?.datesQuote, plain?.fitBefore], [null, null])
+    await save(`${good} b`, { datesFit: 'colle', datesQuote: 'idéalement l’été' })
+    const fixed = await find(`${good} b`)
+    assert.deepEqual([fixed?.fit, fixed?.review?.datesQuote, fixed?.review?.fitBefore], ['colle', 'idéalement l’été', 'a_verifier'])
+    // The text changed: the correction no longer holds, the opinion stays.
+    await collect([second('b', { description: 'Une belle équipe. Durée à définir.' })])
+    const changed = await find(`${good} b`)
+    assert.deepEqual([changed?.fit, changed?.score, changed?.review?.datesQuote, changed?.review?.fitBefore], ['a_verifier', 90, null, null])
+  })
+
+  it('classe par note, puis par dates, puis par fraîcheur', async () => {
+    const vague = { description: 'Une belle équipe.' }
+    await collect([second('vague', vague), second('sure'), second('haute', vague)])
+    at(START + HOUR)
+    await collect([second('fraiche', vague)])
+    await save(`${good} haute`, { score: 96 })
+    for (const name of ['vague', 'sure', 'fraiche']) await save(`${good} ${name}`, { score: 95 })
+    assert.deepEqual((await feed()).items.slice(0, 4).map((item) => item.title.replace(`${good} `, '')), ['haute', 'sure', 'fraiche', 'vague'])
+  })
+
   it('survit à un nouveau tri complet', async () => {
     await collect([second('a')])
     await save(`${good} a`, { score: 88, datesFit: 'colle', datesQuote: 'Stage de 3 mois' })
@@ -224,7 +251,7 @@ describe('avis de Claude', () => {
     const token = 't'.repeat(32)
     await db.mutation(api.alerts.openPage, { id: push.id, hash: await fingerprint(token) })
     const page = await db.query(api.pipeline.phoneOffer, { token })
-    assert.deepEqual([page?.offer.review?.reason, page?.offer.score, page?.offer.ruleScore], ['Phrase de Claude', 90, 64])
+    assert.deepEqual([page?.offer.review?.reason, page?.offer.score, page?.offer.ruleScore], ['Phrase de Claude', 90, 70])
   })
 })
 
@@ -349,6 +376,43 @@ describe('alertes et relecture', () => {
     assert.deepEqual(await alerts(), [])
   })
 
+  it('ne sonne pas quand un texte coupé est enfin lu en entier', async () => {
+    const start = 'Présentation du groupe. '.repeat(150).slice(0, 3500)
+    const whole = `${start}${'Avantages. '.repeat(200)}Stage de 3 mois à partir du 1er juin 2027.`
+    const cut = (id: string) => offer(id, { description: `${start} … 6 mois à partir de mars 2027` })
+    await settings({ outOfDatesEnabled: false })
+    await collect([cut('longue')])
+    await db.run(async (ctx) => {
+      for (const job of await ctx.db.query('jobs').collect()) await ctx.db.patch(job._id, { contentHash: undefined })
+      const state = await ctx.db.query('pipelineStates').first()
+      if (state) await ctx.db.patch(state._id, { criteria: 'avant' })
+    })
+    await tick()
+    await scheduled()
+    // Without a fingerprint, an offer waits for its full text before it can be reviewed.
+    assert.equal(await db.run(async (ctx) => (await ctx.db.query('jobs').first())?.contentHash), undefined)
+    assert.equal((await find(`${good} longue`, 'hors_dates'))?.score, 100)
+    await collect([offer('longue', { description: whole })])
+    assert.equal((await find(`${good} longue`))?.fit, 'colle')
+    const [read] = (await queue()).offers
+    assert.equal(read?.description, whole)
+    await save(`${good} longue`, { score: 99 })
+    at(START + 2 * HOUR)
+    await tick()
+    assert.deepEqual(await alerts(), [])
+  })
+
+  it('ne sonne pas quand un texte déjà suivi s’allonge', async () => {
+    const start = 'Présentation du groupe. '.repeat(150).slice(0, 3500)
+    await settings({ outOfDatesEnabled: false, reviewEnabled: false })
+    await collect([offer('longue', { description: `${start} … 6 mois à partir de mars 2027` })])
+    await collect([offer('longue', { description: `${start}${'Avantages. '.repeat(200)}Stage de 3 mois à partir du 1er juin 2027.` })])
+    assert.equal((await find(`${good} longue`))?.fit, 'colle')
+    at(START + 2 * HOUR)
+    await tick()
+    assert.deepEqual(await alerts(), [])
+  })
+
   it('ne sonne pas quand les critères changent, même après relecture', async () => {
     await collect([second('a'), offer('faible', { techScore: 1, marketScore: 1, fitScore: 1, skills: [], categories: [], title: 'Stage Assistant middle office' })])
     assert.equal(await find('Stage Assistant middle office'), undefined)
@@ -365,5 +429,17 @@ describe('alertes et relecture', () => {
     const saved = await db.query(api.settings.get, {})
     assert.deepEqual([saved.profiles[0]?.targetKeywords, saved.profiles[0]?.email], [['data', 'middle office', 'global markets'], profile.email])
     await assert.rejects(criteria({ weights: { tech: 0, market: 0, fit: 0 } }), /Pondérations/)
+  })
+})
+
+describe('employeurs de banque et d’assurance', () => {
+  const compiled = compileProfile({ ...profile, targetKeywords: [], weights: { tech: 0, market: 100, fit: 0 } })
+  const market = (sourceKey: string, company: string, marketScore: number) =>
+    compiled.score({ ...offer('a'), sourceKey, company, marketScore, categories: [] }).score / 20
+
+  it('ont au moins 3 sur 5 pour les marchés', () => {
+    assert.deepEqual([market('natixis', 'Natixis', 1), market('axa', 'AXA', 2), market('natixis', 'Natixis', 5)], [3, 3, 5])
+    assert.deepEqual([market('linkedin', 'La Banque Postale', 1), market('linkedin', 'Crédit Mutuel Alliance Fédérale', 1), market('linkedin', 'JPMorganChase', 1)], [3, 3, 3])
+    assert.deepEqual([market('thales', 'Thales', 1), market('linkedin', 'Taxa Conseil', 1), market('linkedin', 'Embankment', 1)], [1, 1, 1])
   })
 })

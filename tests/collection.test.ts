@@ -131,9 +131,11 @@ describe('base de données occupée', () => {
 
 describe('annonce raccourcie', () => {
   it('garde la durée écrite en bas de page', () => {
-    const text = condense(`${'Présentation du groupe. '.repeat(200)}Modalités : durée du stage 6 mois à partir de mars 2027.${' Avantages.'.repeat(300)}`)
-    assert.ok(text.length < 4100)
+    const text = condense(`${'Présentation du groupe. '.repeat(600)}Modalités : durée du stage 6 mois à partir de mars 2027.${' Avantages.'.repeat(300)}`)
     assert.match(text, /6 mois à partir de mars 2027/)
+    assert.ok(text.length < 12_600)
+    const usual = 'Une annonce assez longue. '.repeat(400)
+    assert.equal(condense(usual), usual)
     assert.equal(condense('Courte'), 'Courte')
   })
 })

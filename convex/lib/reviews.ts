@@ -31,6 +31,16 @@ export function textHash(title: string, description: string) {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36)
 }
 
+/** Descriptions used to be stored up to there, plus a few passages about dates. */
+const OLD_LENGTH = 3500
+const OLD_MAX = 4200
+
+export const wasCut = (description: string) => description.length >= OLD_LENGTH && description.length <= OLD_MAX
+
+/** The same text, of which more is kept now. */
+export const isLonger = (before: string, after: string) =>
+  wasCut(before) && after.length > before.length && after.startsWith(before.slice(0, OLD_LENGTH))
+
 type Candidate = Pick<Doc<'matches'>, 'active' | 'triage' | 'fit' | 'channel' | 'ruleScore' | 'hash' | 'review' | 'firstSeenAt' | 'pending'>
 
 const ALERT_FIRST = 1e14
@@ -82,7 +92,7 @@ const flat = (value: string) => value.replace(/\s+/g, ' ').trim()
 /** The dates Claude read only count with the words of the ad that prove them. */
 export function quotedDates(review: { datesFit?: string; datesQuote?: string }, title: string, description: string) {
   const quote = flat(review.datesQuote ?? '')
-  if (!review.datesFit || !quote) return {}
-  if (!flat(`${title}\n${description}`).toLowerCase().includes(quote.toLowerCase())) return {}
+  if (!review.datesFit || !quote) return null
+  if (!flat(`${title}\n${description}`).toLowerCase().includes(quote.toLowerCase())) return null
   return { datesFit: review.datesFit, datesQuote: quote.slice(0, 200) }
 }

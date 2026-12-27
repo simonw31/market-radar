@@ -3,10 +3,10 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { alertSettings, deservesAlert, fromMail, type AlertSettings } from './alertSettings'
 import { loadProfiles, type RadarProfile } from './profiles'
-import { reviewRank, textHash, type Review } from './reviews'
+import { reviewRank, textHash, wasCut, type Review } from './reviews'
 import { classifyFit, readTerms, type Availability } from './schedule'
 import { compileProfile, contractKind, normalize, priorityOf, CONTRACT_TYPES, RELEVANT_SCORE } from './scoring'
-import { displayCompany, preferredSources, sourceLabel, sourceNames } from './sources'
+import { displayCompany, sourceLabel, sourceNames } from './sources'
 import { inPreferredZone } from './zones'
 
 // Sorting offers for the pipeline happens when they are written: one small row per
@@ -94,15 +94,18 @@ export const termsOf = (job: { title: string; publishedAt?: number; firstSeenAt:
 /** What is read in the text of an offer. Returns only what changed. */
 export function readText(job: Doc<'jobs'>, description: string) {
   const terms = termsOf(job, description)
-  const contentHash = textHash(job.title, description)
+  // Its full text comes with the next collection: not worth a review before.
+  const contentHash = !job.contentHash && wasCut(description) ? undefined : textHash(job.title, description)
   return {
     ...(JSON.stringify(terms) === JSON.stringify(job.terms) ? {} : { terms }),
     ...(contentHash === job.contentHash ? {} : { contentHash }),
   }
 }
 
-/** Every P1 ranks above this, every other offer below. */
-const P1_RANK = 8e13
+/** Above any date in milliseconds. */
+const DATES_RANK = 1e13
+const SCORE_RANK = 3 * DATES_RANK
+const FITS = ['ne_colle_pas', 'a_verifier', 'colle']
 
 type Row = Omit<Doc<'matches'>, '_id' | '_creationTime'>
 
@@ -120,14 +123,16 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
   // An older opinion is worth more than none until the changed text is read again, but not its dates.
   const score = review?.score ?? rules.score
   const priority = priorityOf(score)
-  // An email gives no description: without a review the score stays low, so the title alone decides.
-  const relevant = review ? score >= RELEVANT_SCORE : rules.relevant || (Boolean(job.channel) && job.relevant)
+  // A low score from Claude never hides an offer: it stays in the list, with its sentence.
+  // An email gives no description: the score of the rules stays low, so the title alone decides.
+  const relevant = rules.relevant || score >= RELEVANT_SCORE || (Boolean(job.channel) && job.relevant)
   const contracts = offeredContracts(job.contractType, job.title)
   const terms = job.terms ?? {}
   const quoted = review?.datesFit && review.datesQuote && review.hash === job.contentHash && review.availabilities === availabilitiesKey(profile)
   const { fit, reason } = quoted
     ? { fit: review.datesFit ?? '', reason: review.datesQuote ?? '' }
     : classifyFit(terms, contracts, profile.availabilities ?? [])
+  const said = review && !quoted ? { score, reason: review.reason, at: review.at, hash: review.hash } : review
   const nearby = inPreferredZone(job.location, profile.zones) !== false
   return {
     profileId: profile.id,
@@ -147,7 +152,7 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     priority,
     score,
     ruleScore: rules.score,
-    review,
+    review: said,
     hash: job.contentHash,
     keywords: rules.matches,
     fit,
@@ -155,12 +160,7 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     startLabel: terms.start?.label ?? (terms.asap ? 'dès que possible' : undefined),
     durationLabel: terms.duration?.label,
     nearby,
-    rank:
-      (priority === 'P1' ? P1_RANK : 0) +
-      (fit === 'colle' ? 4e13 : 0) +
-      (nearby ? 2e13 : 0) +
-      (preferredSources.includes(job.sourceKey) ? 1e13 : 0) +
-      (job.publishedAt ?? job.firstSeenAt),
+    rank: score * SCORE_RANK + Math.max(0, FITS.indexOf(fit)) * DATES_RANK + (job.publishedAt ?? job.firstSeenAt),
   }
 }
 

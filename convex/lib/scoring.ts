@@ -1,5 +1,7 @@
-// Shared, dependency-free scoring used by the connectors (ingestion), Convex
-// queries (radar, reports, migrations) and the web app. Keep it pure.
+// Shared scoring used by the connectors (ingestion), Convex queries (radar,
+// reports, migrations) and the web app. Keep it pure.
+
+import { isFinanceEmployer } from './sources'
 
 export const skillPatterns = [
   ['Python', /\bpython\b/i],
@@ -246,6 +248,9 @@ export function isSeniorTitle(title: string) {
 export const RELEVANT_SCORE = 58
 export const priorityOf = (score: number) => (score >= 75 ? 'P1' : score >= RELEVANT_SCORE ? 'P2' : 'P3')
 
+/** A bank or an insurer is close to markets, whatever the words of the ad. */
+const FINANCE_MARKET_SCORE = 3
+
 export type ProfileInput = {
   techRoles?: string
   marketFocus?: string
@@ -327,7 +332,7 @@ export function compileProfile(profile: ProfileInput, sourceNames: Record<string
       const core = isCoreFrontRole(job.title)
       // "Support front" focus: support roles count as fully market-facing,
       // the hard-to-access front roles are pushed down.
-      const marketScore = supportFocus && support ? 5 : job.marketScore
+      const marketScore = supportFocus && support ? 5 : isFinanceEmployer(job) ? Math.max(FINANCE_MARKET_SCORE, job.marketScore) : job.marketScore
       const penalty =
         (techRoles === 'downrank' && isTechRole(job.title) ? 20 : 0) +
         (supportFocus && core ? 20 : 0) +

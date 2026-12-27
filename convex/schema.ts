@@ -222,6 +222,8 @@ export default defineSchema({
         // Dates proved by a quote of the ad, for the availabilities of that day.
         datesFit: v.optional(v.string()),
         datesQuote: v.optional(v.string()),
+        // What the rules said of the dates.
+        fitBefore: v.optional(v.string()),
         availabilities: v.optional(v.string()),
       }),
     ),
@@ -239,7 +241,7 @@ export default defineSchema({
     triagedAt: v.optional(v.number()),
     // a_trier | gardees | ecartees | hors_dates | aucune
     view: v.string(),
-    // P1 first, then dates that fit, preferred area, preferred sector, and the most recent.
+    // Best score first, then dates that fit, then the most recent.
     rank: v.number(),
     // In a preferred area: alerts at once. The others wait for the hourly list.
     nearby: v.optional(v.boolean()),

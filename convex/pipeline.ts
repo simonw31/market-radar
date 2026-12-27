@@ -37,6 +37,15 @@ async function trackingIdFor(ctx: QueryCtx, profileId: string, jobId: Id<'jobs'>
 
 type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'nearby' | 'pending' | 'waitUntil' | 'known' | 'reviewRank' | 'alertedAt' | 'triagedAt'>
 
+const reviewOf = ({ score, reason, at, datesQuote, fitBefore }: NonNullable<OfferRow['review']>) => ({
+  score,
+  reason,
+  at,
+  // Only when Claude corrected the dates.
+  datesQuote: datesQuote ?? null,
+  fitBefore: fitBefore ?? null,
+})
+
 function toOffer(row: OfferRow, trackingId: string | null) {
   return {
     jobId: row.jobId,
@@ -52,7 +61,7 @@ function toOffer(row: OfferRow, trackingId: string | null) {
     priority: row.priority,
     score: row.score,
     ruleScore: row.ruleScore ?? row.score,
-    review: row.review ? { score: row.review.score, reason: row.review.reason, at: row.review.at } : null,
+    review: row.review ? reviewOf(row.review) : null,
     matches: row.keywords,
     fit: row.fit,
     fitReason: row.fitReason,
@@ -239,7 +248,8 @@ export const saveReviews = mutation({
       const job = jobId && (await ctx.db.get(jobId))
       const row = job && (await rowOf(job._id))
       if (!row || row.triage !== 'nouveau' || row.hash !== review.hash || row.review?.hash === review.hash) continue
-      const dates = review.datesFit ? quotedDates(review, job.title, await descriptionOf(ctx, job._id)) : {}
+      const quoted = review.datesFit ? quotedDates(review, job.title, await descriptionOf(ctx, job._id)) : null
+      const dates = quoted && { ...quoted, fitBefore: row.fit }
       const { score, hash } = review
       await sorter.sort(job, { review: { score, hash, reason: review.reason.replace(/\s+/g, ' ').trim().slice(0, 160), at: Date.now(), ...dates } })
       saved.push(job._id)
