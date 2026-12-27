@@ -100,7 +100,7 @@ describe('offres lues par mail', () => {
     const runId = await db.mutation(api.jobs.startRun, { sourceKey: 'natixis' })
     const seenAt = Date.now()
     await db.mutation(api.jobs.upsertBatch, { jobs, seenAt })
-    await db.mutation(api.jobs.finishRun, { runId, sourceKey: 'natixis', seenAt, discovered: jobs.length, relevant: 1 })
+    await db.mutation(api.jobs.finishRun, { runId, sourceKey: 'natixis', discovered: jobs.length, relevant: 1 })
   }
 
   beforeEach(async () => {

@@ -76,3 +76,7 @@ export function displayCompany(job: { company: string; sourceKey: string }) {
   if (!source) return job.company
   return brand(job.company).includes(brand(source.split(/[ /·]/)[0] ?? source)) ? job.company : `${source} · ${job.company}`
 }
+
+/** Finance and consulting: read more often, and first at equal priority. */
+const PREFERRED_SECTORS = /banque|asset management|conseil|assurance/i
+export const preferredSources = sourceDirectory.filter((source) => PREFERRED_SECTORS.test(source.sector)).map((source) => source.key)

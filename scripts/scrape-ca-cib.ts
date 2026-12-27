@@ -3,6 +3,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { scoreJob } from '../convex/lib/scoring'
 import { permanentTitleMatch } from './collection-policy'
+import { condense } from './condense'
 import { planWrite } from './write-plan'
 import { assertCollected, assertNotSuspended, cachedDetail } from './scrape-http'
 
@@ -187,9 +188,17 @@ export function isStudentOpportunity(value: string) {
   )
 }
 
+/** The site answered, but our database could not store the offers in time. */
+export class DatabaseBusyError extends Error {}
+
+const TIMED_OUT = /timed out|timeout/i
+const BUSY =
+  /timed out|timeout|TooManyWrites|Too many writes|OptimisticConcurrency|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|other side closed|fetch failed|InternalServerError|Service Unavailable|ServiceUnavailable|Overloaded/i
+
 /**
- * Self-hosted Convex caps writes at 4 MiB/s. Four sources write in parallel,
- * so back off and retry instead of losing a whole source.
+ * Self-hosted Convex caps writes at 4 MiB/s and functions at one second, and the server is
+ * shared: back off and retry instead of losing a whole source. A function that fails has
+ * written nothing, so calling it again is safe.
  */
 export async function withWriteRetry<T>(call: () => Promise<T>, attempts = 5): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
@@ -197,8 +206,30 @@ export async function withWriteRetry<T>(call: () => Promise<T>, attempts = 5): P
       return await call()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      if (attempt >= attempts || !/TooManyWrites|Too many writes|OptimisticConcurrency|ECONNRESET|fetch failed/i.test(message)) throw error
-      await new Promise((resolve) => setTimeout(resolve, 1500 * attempt + Math.random() * 1000))
+      if (!BUSY.test(message)) throw error
+      if (attempt >= attempts) throw new DatabaseBusyError(`Base de données trop occupée : ${message}`)
+      await new Promise((resolve) => setTimeout(resolve, (1500 * attempt + Math.random() * 1000) * retryPace))
+    }
+  }
+}
+
+/** Tests do not wait. */
+let retryPace = 1
+export const withoutRetryDelay = () => {
+  retryPace = 0
+}
+
+/** Writes in small batches, smaller still when one does not fit in the time allowed. */
+export async function inBatches<T>(items: T[], size: number, write: (batch: T[]) => Promise<unknown>): Promise<void> {
+  for (let index = 0; index < items.length; index += size) {
+    const batch = items.slice(index, index + size)
+    try {
+      await withWriteRetry(() => write(batch), batch.length > 1 ? 2 : 5)
+    } catch (error) {
+      if (!(error instanceof DatabaseBusyError) || batch.length === 1) throw error
+      if (TIMED_OUT.test(error.message)) await inBatches(batch, Math.ceil(batch.length / 2), write)
+      // Not a question of size: insist.
+      else await withWriteRetry(() => write(batch))
     }
   }
 }
@@ -221,22 +252,25 @@ export async function persistJobs(
   const convexUrl = process.env.CONVEX_URL
   if (!convexUrl) throw new Error('CONVEX_URL is required')
   const client = new ConvexHttpClient(convexUrl)
-  const runId = await client.mutation(api.jobs.startRun, { sourceKey })
+  const runId = await withWriteRetry(() => client.mutation(api.jobs.startRun, { sourceKey }))
   const seenAt = Date.now()
-  const { toSend, gone, commit } = planWrite(sourceKey, jobs.map((job) => ({ ...job, description: job.description.slice(0, 3500) })))
+  const { toSend, gone, commit } = planWrite(sourceKey, jobs.map((job) => ({ ...job, description: condense(job.description) })))
   try {
-    for (let index = 0; index < toSend.length; index += 20) {
-      const batch = toSend.slice(index, index + 20)
-      await withWriteRetry(() => client.mutation(api.jobs.upsertBatch, { jobs: batch, seenAt }))
+    await inBatches(toSend, 10, (batch) => client.mutation(api.jobs.upsertBatch, { jobs: batch, seenAt }))
+    // Offers that left are closed in small steps too: one large transaction would not fit in a second.
+    if (gone) await inBatches(gone, 25, (batch) => client.mutation(api.jobs.closeOffers, { sourceKey, externalIds: batch }))
+    else {
+      let cursor: string | null = null
+      do {
+        cursor = await withWriteRetry(() => client.mutation(api.jobs.closeMissing, { sourceKey, seenAt, cursor }))
+      } while (cursor)
     }
     await withWriteRetry(() =>
       client.mutation(api.jobs.finishRun, {
         runId,
         sourceKey,
-        seenAt,
         discovered: jobs.length,
         relevant: jobs.filter((job) => job.relevant).length,
-        gone,
       }),
     )
     commit()
@@ -245,7 +279,8 @@ export async function persistJobs(
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    await client.mutation(api.jobs.failRun, { runId, error: message })
+    // Never let this hide the first error.
+    await withWriteRetry(() => client.mutation(api.jobs.failRun, { runId, error: message }), 2).catch(() => undefined)
     throw error
   }
 }

@@ -57,20 +57,20 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
   const [first] = offers
   if (!first) return
   if (offers.length === 1) {
-    await insertAlert(ctx, { kind: 'offre', text: offerText(first, Date.now()), jobIds: [first.jobId], urgent: first.priority === 'P1' })
+    await insertAlert(ctx, { kind: 'offre', text: offerText(first, Date.now()), jobIds: [first.jobId], urgent: first.instant })
   } else {
     await insertAlert(ctx, {
       kind: 'groupe',
       text: digestText(offers),
       jobIds: offers.map((offer) => offer.jobId),
-      urgent: offers.some((offer) => offer.priority === 'P1'),
+      urgent: offers.some((offer) => offer.instant),
     })
   }
   await markAlerted(ctx, offers)
 }
 
 /**
- * A run of `sourceKey` just succeeded: P1 ring now, the rest waits for the hourly digest.
+ * A run of `sourceKey` just succeeded: P1 of the preferred area ring now, the rest waits for the hourly digest.
  * `silent` source (first run, or back after 48 h): everything waits for one summary.
  */
 export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silent: boolean) {
@@ -79,7 +79,7 @@ export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silen
     .withIndex('by_pending', (q) => q.eq('pending', 'collecte').eq('sourceKey', sourceKey))
     .collect()
   if (!rows.length) return
-  const instant = !silent && isDaytime(Date.now()) ? rows.filter((row) => row.priority === 'P1') : []
+  const instant = !silent && isDaytime(Date.now()) ? rows.filter((row) => row.instant) : []
   const waiting = rows.filter((row) => !instant.includes(row))
   for (const row of waiting) await ctx.db.patch(row._id, { pending: silent ? 'resume' : 'groupe' })
   const offers = uniqueOffers(instant)

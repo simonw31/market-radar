@@ -26,6 +26,7 @@ const profileValidator = v.object({
   companies: v.optional(v.array(v.string())),
   weights: v.object({ tech: v.number(), market: v.number(), fit: v.number() }),
   availabilities: v.optional(v.array(availabilityValidator)),
+  zones: v.optional(v.array(v.string())),
   // Read-only bookkeeping sent back by the UI; the stored values always win.
   lastScheduleKey: v.optional(v.string()),
   lastReportAt: v.optional(v.number()),
@@ -100,6 +101,7 @@ export const saveProfiles = mutation({
         excludedKeywords: cleanList(profile.excludedKeywords),
         // A screen that does not know this field must not erase it.
         availabilities: profile.availabilities ?? old?.availabilities,
+        zones: profile.zones ?? old?.zones,
         lastScheduleKey: old?.lastScheduleKey,
         lastReportAt: old?.lastReportAt,
       }
@@ -123,15 +125,16 @@ export const saveProfiles = mutation({
 
 /**
  * Periods one profile is available for. Turns its pipeline and alerts on:
- *   npx convex run settings:setAvailabilities '{"profileId":"…","availabilities":[…]}'
+ *   npx convex run settings:setAvailabilities '{"profileId":"…","availabilities":[…],"zones":["Île-de-France"]}'
+ * Without `zones`, the areas already set are kept; an empty list means everywhere.
  */
 export const setAvailabilities = internalMutation({
-  args: { profileId: v.string(), availabilities: v.array(availabilityValidator) },
-  handler: async (ctx, { profileId, availabilities }) => {
+  args: { profileId: v.string(), availabilities: v.array(availabilityValidator), zones: v.optional(v.array(v.string())) },
+  handler: async (ctx, { profileId, availabilities, zones }) => {
     checkAvailabilities(availabilities)
     const settings = await ctx.db.query('radarSettings').withIndex('by_key', (q) => q.eq('key', KEY)).unique()
     if (!settings?.profiles?.some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
-    const profiles = settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, availabilities } : profile))
+    const profiles = settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, availabilities, zones: zones ? cleanList(zones) : profile.zones } : profile))
     await ctx.db.patch(settings._id, { profiles, updatedAt: Date.now() })
     await syncPipeline(ctx, profiles.map(normalizeProfile))
     return null

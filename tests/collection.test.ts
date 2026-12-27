@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { before, describe, it } from 'node:test'
 import { DAY_START, nextDaytime, parisEpoch, parisTime } from '../convex/lib/clock'
 import { publishedDate } from '../scripts/published-at'
 import { phoneConfigured, phonePayload } from '../scripts/phone'
 import { createScheduler, defaultPriorities, paceFromEnv } from '../scripts/scheduler'
 import { planWrite } from '../scripts/write-plan'
-import type { ScrapedJob } from '../scripts/scrape-ca-cib'
+import { condense } from '../scripts/condense'
+import { DatabaseBusyError, inBatches, withoutRetryDelay, withWriteRetry, type ScrapedJob } from '../scripts/scrape-ca-cib'
 import { offer } from './convex'
 
 const MINUTE = 60_000
@@ -21,17 +22,23 @@ describe('cadence', () => {
     return created
   }
 
-  it('étale le premier passage : prioritaires d’abord, Thales et Safran à la fin, jamais ensemble', () => {
+  it('étale le premier passage : prioritaires d’abord, Thales et Safran à la fin', () => {
     const rounds = scheduler()
     assert.deepEqual(rounds.due(NOON), ['natixis'])
     assert.deepEqual(rounds.due(NOON + 40_000), ['amundi'])
-    assert.deepEqual(rounds.due(NOON + 80_000), [], 'deux collectes à la fois au plus')
-    for (const key of ['natixis', 'amundi']) rounds.settled(key, NOON + 90_000, null)
-    assert.deepEqual(rounds.due(NOON + 10 * MINUTE), ['orange', 'thales'])
-    rounds.settled('orange', NOON + 11 * MINUTE, null)
-    assert.deepEqual(rounds.due(NOON + 11 * MINUTE), [], 'Safran attend la fin de Thales')
-    rounds.settled('thales', NOON + 12 * MINUTE, null)
-    assert.deepEqual(rounds.due(NOON + 12 * MINUTE), ['safran'])
+    assert.deepEqual(rounds.due(NOON + 80_000), ['orange'])
+    rounds.settled('orange', NOON + 10 * MINUTE, null)
+    assert.deepEqual(rounds.due(NOON + 10 * MINUTE), ['thales'], 'une seule source lente à la fois')
+  })
+
+  it('ne fait jamais attendre une source prioritaire derrière une lente', () => {
+    const rounds = scheduler()
+    for (const time of [0, 40_000, 80_000]) rounds.due(NOON + time)
+    rounds.settled('natixis', NOON + MINUTE, null)
+    // Orange is still running half an hour later.
+    assert.deepEqual(rounds.due(NOON + 32 * MINUTE), ['natixis'])
+    const full = scheduler()
+    assert.deepEqual(full.due(NOON + HOUR, true), ['natixis', 'amundi'], 'pendant une collecte complète, seules les prioritaires')
   })
 
   it('relit les prioritaires toutes les 30 min le jour, le reste toutes les 3 h', () => {
@@ -94,6 +101,43 @@ describe('dates de publication', () => {
   })
 })
 
+describe('base de données occupée', () => {
+  before(withoutRetryDelay)
+  const timeout = () => new Error('Function execution timed out (maximum duration: 1s)')
+
+  it('réessaie, puis dit que la base est en cause et non le site', async () => {
+    let calls = 0
+    assert.equal(await withWriteRetry(async () => { calls += 1; if (calls < 3) throw timeout(); return 'ok' }), 'ok')
+    await assert.rejects(withWriteRetry(async () => { throw timeout() }), DatabaseBusyError)
+    calls = 0
+    await assert.rejects(withWriteRetry(async () => { calls += 1; throw new Error('Champ inconnu') }), /Champ inconnu/)
+    assert.equal(calls, 1, 'une vraie erreur ne se réessaie pas')
+  })
+  it('coupe les lots trop lourds sans rien perdre', async () => {
+    const written: number[] = []
+    await inBatches([1, 2, 3, 4, 5, 6, 7], 4, async (batch) => {
+      if (batch.length > 1) throw timeout()
+      written.push(...batch)
+    })
+    assert.deepEqual(written, [1, 2, 3, 4, 5, 6, 7])
+  })
+  it('revient vite sans compter d’échec', () => {
+    const rounds = createScheduler(['orange', 'natixis'], paceFromEnv({}), middle)
+    rounds.start(NOON, [])
+    assert.equal(rounds.settled('orange', NOON, { database: true }), NOON + 10 * MINUTE)
+    assert.equal(rounds.settled('natixis', NOON, {}), NOON + HOUR, 'premier échec compté')
+  })
+})
+
+describe('annonce raccourcie', () => {
+  it('garde la durée écrite en bas de page', () => {
+    const text = condense(`${'Présentation du groupe. '.repeat(200)}Modalités : durée du stage 6 mois à partir de mars 2027.${' Avantages.'.repeat(300)}`)
+    assert.ok(text.length < 4100)
+    assert.match(text, /6 mois à partir de mars 2027/)
+    assert.equal(condense('Courte'), 'Courte')
+  })
+})
+
 describe('écriture allégée', () => {
   it('n’envoie que les différences, et tout de temps en temps', () => {
     const jobs = (...ids: string[]) => ids.map((id) => offer(id) as ScrapedJob)
@@ -112,13 +156,13 @@ describe('écriture allégée', () => {
 
 describe('téléphone', () => {
   it('ne s’active que si l’adresse et le sujet sont réglés', () => {
-    const before = { ...process.env }
+    const saved = { ...process.env }
     delete process.env.NTFY_TOPIC
     process.env.NTFY_URL = 'https://ntfy.example.com'
     assert.equal(phoneConfigured(), false)
     process.env.NTFY_TOPIC = 'essai'
     assert.equal(phoneConfigured(), true)
-    process.env = before
+    process.env = saved
   })
   it('ouvre l’annonce au clic et reste sous la limite', () => {
     const payload = phonePayload(

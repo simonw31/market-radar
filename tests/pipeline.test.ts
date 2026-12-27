@@ -14,7 +14,12 @@ async function collect(jobs: ReturnType<typeof offer>[], sourceKey = 'natixis', 
   const runId = await db.mutation(api.jobs.startRun, { sourceKey })
   const seenAt = Date.now()
   await db.mutation(api.jobs.upsertBatch, { jobs, seenAt })
-  await db.mutation(api.jobs.finishRun, { runId, sourceKey, seenAt, discovered: jobs.length, relevant: jobs.length, gone })
+  if (gone) await db.mutation(api.jobs.closeOffers, { sourceKey, externalIds: gone })
+  else for (let cursor: string | null = null; ; ) {
+    cursor = await db.mutation(api.jobs.closeMissing, { sourceKey, seenAt, cursor })
+    if (!cursor) break
+  }
+  await db.mutation(api.jobs.finishRun, { runId, sourceKey, discovered: jobs.length, relevant: jobs.length })
 }
 
 async function scheduled() {
@@ -274,6 +279,46 @@ describe('tri', () => {
     assert.deepEqual((await feed()).counts, { a_trier: 0, gardees: 0, ecartees: 0, hors_dates: 1 })
     await tick()
     assert.equal((await alerts()).length, 1)
+  })
+
+  it('ne sonne que pour les P1 de la zone préférée, et classe la zone puis le secteur', async () => {
+    await activate()
+    await db.mutation(internal.settings.setAvailabilities, { profileId: PROFILE, availabilities, zones: ['Île-de-France'] })
+    await scheduled()
+    const before = (await alerts()).length
+    at(MORNING + HOUR)
+    await collect([
+      offer('connue'),
+      offer('loin', { location: 'Cholet, France' }),
+      offer('pres', { location: 'PUTEAUX, IDF, France' }),
+      offer('ecole', { description: 'Stage de fin d’études en école d’ingénieur.' }),
+    ])
+    const rung = (await alerts()).slice(before)
+    assert.deepEqual(rung.map((alert) => alert.kind), ['offre'])
+    assert.match(rung[0]?.title ?? '', /pres/)
+    // Priority source read for the first time long ago: same order rules, other sector.
+    const titles = (await feed()).items.map((item) => item.title.split(' ').pop())
+    assert.equal(titles.at(-1), 'ecole', 'dates à vérifier après celles qui collent')
+    assert.ok(titles.indexOf('pres') < titles.indexOf('loin'))
+    at(MORNING + 2 * HOUR)
+    await tick()
+    const digest = (await alerts()).at(-1)
+    assert.equal(digest?.kind, 'groupe')
+    assert.equal(digest?.jobIds.length, 2)
+  })
+
+  it('reprend un retri interrompu là où il s’est arrêté', async () => {
+    await activate([offer('a'), offer('b')])
+    await db.run(async (ctx) => {
+      const state = await ctx.db.query('pipelineStates').first()
+      assert.ok(state)
+      assert.equal(state.rebuildStepAt, undefined)
+      await ctx.db.patch(state._id, { rebuildCursor: null, rebuildStepAt: Date.now() })
+    })
+    at(Date.now() + 5 * MINUTE)
+    await tick()
+    await scheduled()
+    await db.run(async (ctx) => assert.equal((await ctx.db.query('pipelineStates').first())?.rebuildStepAt, undefined))
   })
 
   it('garde les disponibilités quand l’écran des profils ne les renvoie pas', async () => {

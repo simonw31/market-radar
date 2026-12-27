@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { availabilityMonths, classifyFit, computeSchedule, readTerms, type Availability, type Fit } from '../convex/lib/schedule'
+import { inPreferredZone } from '../convex/lib/zones'
 
 const PUBLISHED = Date.UTC(2026, 11, 27)
 const availabilities: Availability[] = [
@@ -96,5 +97,42 @@ describe('compatibilité des dates', () => {
     const schedule = computeSchedule('Stage de 3 à 6 mois à partir de juin 2027', 'Stage', {}, new Date(PUBLISHED))
     assert.equal(schedule.duration, '6')
     assert.equal(schedule.startLabel, 'juin 2027')
+  })
+})
+
+describe('stages longs et stages d’été', () => {
+  const stay = [{ contract: 'Stage', startDate: '2027-06-01', endDate: '2027-08-31' }]
+  const fit = (title: string, text = '') => classifyFit(readTerms(title, text, Date.UTC(2026, 11, 20)), ['Stage'], stay)
+
+  it('écarte les stages de fin d’études, sauf si le texte accepte trois mois', () => {
+    for (const title of ['Stage de fin d’études – Data (H/F)', 'Stage PFE IA', 'Data Analyst - 2 stages en pré-embauche', 'Stage ou césure - Finance', 'Stage - 6 mois - Data Analyst', 'Stage fin d’étude AI']) {
+      assert.equal(fit(title).fit, 'ne_colle_pas', title)
+      assert.equal(fit(title, 'Stage de 3 à 6 mois selon ton profil.').fit, 'a_verifier', title)
+      assert.equal(fit(title, 'Durée du stage négociable.').fit, 'a_verifier', title)
+    }
+  })
+  it('reconnaît un stage d’été', () => {
+    for (const title of ['Summer Internship - Markets', 'Stage d’été - Data', 'Stage IT juin à août', 'Summer Analyst 2027']) assert.equal(fit(title).fit, 'colle', title)
+    assert.equal(fit('Summer Analyst 2026').fit, 'ne_colle_pas')
+  })
+  it('signale un stage de fin d’études annoncé seulement dans le texte', () => {
+    assert.deepEqual(fit('Stage Data', 'Vous cherchez un stage de fin d’études.'), { fit: 'a_verifier', reason: 'Date de début non précisée, stage de fin d’études, durée non précisée' })
+  })
+  it('lit « à partir d’avril »', () => assert.equal(readTerms('Stage', 'Stage de 6 mois à partir d’avril 2027.', Date.UTC(2026, 11, 20)).start?.label, 'avril 2027'))
+  it('ignore la date d’un texte de loi', () => {
+    assert.equal(readTerms('Stage', 'Habilitation, conformément aux dispositions du 09 août 2021.', Date.UTC(2026, 11, 20)).start, undefined)
+  })
+})
+
+describe('zones préférées', () => {
+  const idf = (place: string) => inPreferredZone(place, ['Île-de-France'])
+  it('reconnaît l’Île-de-France quelle que soit l’écriture', () => {
+    for (const place of ['Paris, IDF', 'Ile de France, ', 'Fontenay-Sous-Bois, France', 'PARIS 9e', 'Paris 9e Arrondissement, France', 'CHÂTILLON,FRANCE', '13 AVENUE DU MARECHAL JUIN, MEUDON, France, 92360', 'Europe, France, Ile de France, ESSONNE (91)', 'Puteaux (92), France', 'Lyon, Issy-les-Moulineaux', 'GRENOBLE, France; Nanterre, France', '45 Rue Jean Pierre Timbaud, 78300 Poissy, France', 'La Défense', 'Paris Area'])
+      assert.equal(idf(place), true, place)
+  })
+  it('laisse le reste dehors', () => {
+    for (const place of ['Cholet, France', 'Wasquehal (59), France', '12 rue de Paris, 59000 Lille', 'Saint-Denis, La Réunion', 'France', '']) assert.equal(idf(place), false, place)
+    assert.equal(inPreferredZone('Cholet', undefined), undefined)
+    assert.equal(inPreferredZone('Lyon, France', ['Lyon']), true)
   })
 })
