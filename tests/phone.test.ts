@@ -143,6 +143,18 @@ describe('préparation demandée du téléphone', () => {
     assert.equal((await page())?.preparation?.status, 'demandee')
   })
 
+  it('n’écrit pas le signe de vie à chaque appel trop rapproché', async () => {
+    const seenAt = async () => (await db.run((ctx) => ctx.db.query('macState').first()))?.seenAt ?? 0
+    await sync()
+    const first = await seenAt()
+    at(first + 5_000)
+    await sync()
+    assert.equal(await seenAt(), first)
+    at(first + 25_000)
+    await sync()
+    assert.equal(await seenAt(), first + 25_000)
+  })
+
   it('annule, et le Mac l’apprend', async () => {
     await sync()
     await prepare()
