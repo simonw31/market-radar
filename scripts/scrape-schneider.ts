@@ -6,6 +6,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
+import { fetchJson } from './scrape-http'
 
 type SchneiderJob = {
   data: {
@@ -34,12 +35,13 @@ async function readPage(page: number) {
   url.searchParams.set('limit', '100')
   url.searchParams.set('country', 'France')
   url.searchParams.set('lang', 'fr-FR')
-  const response = await fetch(url, {
-    headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 MarketRadar/1.0' },
-    signal: AbortSignal.timeout(30_000),
+  // Jibe (iCIMS) hosts this site: when it is down, two short tries are enough, the next run will tell.
+  return await fetchJson<{ totalCount?: number; jobs?: SchneiderJob[] }>(url.href, {
+    label: 'Schneider Electric',
+    timeoutMs: 20_000,
+    attempts: 2,
+    spacingMs: 1_000,
   })
-  if (!response.ok) throw new Error(`${response.status} while fetching Schneider Electric`)
-  return (await response.json()) as { totalCount?: number; jobs?: SchneiderJob[] }
 }
 
 export async function scrapeSchneider() {
@@ -84,5 +86,5 @@ export async function scrapeSchneider() {
         ...scoreJob(title, service, businessArea, description),
       }
     })
-  await persistJobs('schneider-electric', 'Schneider Electric', jobs)
+  await persistJobs('schneider-electric', 'Schneider Electric', jobs, listings.length)
 }

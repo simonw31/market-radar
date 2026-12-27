@@ -7,6 +7,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, studentContractLabel } from './collection-policy'
+import { cachedDetail, fetchJson } from './scrape-http'
 
 // Oracle Recruiting Cloud (HCM Candidate Experience): the same public REST API
 // as J.P. Morgan, on each company's own Oracle host. France offers only.
@@ -31,22 +32,6 @@ type DetailJob = SearchJob & {
 
 const PAGE = 100
 
-async function fetchJson<T>(url: string, attempts = 3): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      const response = await fetch(url, {
-        headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-        signal: AbortSignal.timeout(30_000),
-      })
-      if (!response.ok) throw new Error(`${response.status} while fetching ${url}`)
-      return (await response.json()) as T
-    } catch (error) {
-      if (attempt >= attempts) throw error
-      await new Promise((resolve) => setTimeout(resolve, 2_000 * attempt))
-    }
-  }
-}
-
 const api = (config: Config, resource: string, finder: string, expand: string) =>
   `${config.host}/hcmRestApi/resources/latest/${resource}?onlyData=true&expand=${expand}&finder=${encodeURIComponent(finder)}`
 
@@ -55,6 +40,7 @@ async function readListings(config: Config) {
   for (let offset = 0; ; offset += PAGE) {
     const result = await fetchJson<{ items: Array<{ TotalJobsCount?: number; requisitionList?: SearchJob[] }> }>(
       api(config, 'recruitingCEJobRequisitions', `findReqs;siteNumber=${config.site},location=France,limit=${PAGE},offset=${offset}`, 'requisitionList'),
+      { label: config.name },
     )
     const page = result.items[0]
     listings.push(...(page?.requisitionList ?? []))
@@ -64,8 +50,11 @@ async function readListings(config: Config) {
 }
 
 async function readDetails(config: Config, listing: SearchJob): Promise<ScrapedJob | null> {
-  const result = await fetchJson<{ items: DetailJob[] }>(
-    api(config, 'recruitingCEJobRequisitionDetails', `ById;Id="${listing.Id}",siteNumber=${config.site}`, 'all'),
+  const result = await cachedDetail(`${config.key}|${listing.Id}`, () =>
+    fetchJson<{ items: DetailJob[] }>(
+      api(config, 'recruitingCEJobRequisitionDetails', `ById;Id="${listing.Id}",siteNumber=${config.site}`, 'all'),
+      { label: config.name },
+    ),
   )
   const detail = result.items[0]
   if (!detail) return null
@@ -101,5 +90,10 @@ async function readDetails(config: Config, listing: SearchJob): Promise<ScrapedJ
 export async function scrapeOracle(config: Config) {
   const listings = await readListings(config)
   const jobs = await mapWithConcurrency(listings, 4, (listing) => readDetails(config, listing))
-  await persistJobs(config.key, config.name, jobs.filter((job): job is ScrapedJob => job !== null))
+  await persistJobs(
+    config.key,
+    config.name,
+    jobs.filter((job): job is ScrapedJob => job !== null),
+    listings.length,
+  )
 }

@@ -3,6 +3,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { scoreJob } from '../convex/lib/scoring'
 import { permanentTitleMatch } from './collection-policy'
+import { assertCollected, assertNotSuspended } from './scrape-http'
 
 // Scoring lives in convex/lib/scoring.ts so ingestion, the radar, reports and
 // migrations always agree. Re-exported for the connectors.
@@ -97,6 +98,7 @@ function readBusinessArea(value: string) {
 
 async function readListings() {
   const firstHtml = await fetchHtml(`${LIST_URL}?page=1&LCID=1036`)
+  assertNotSuspended('CA-CIB', firstHtml)
   const firstPage = cheerio.load(firstHtml)
   const pageCount = Math.max(
     1,
@@ -110,9 +112,11 @@ async function readListings() {
   }
 
   const listings: Listing[] = []
+  let listed = 0
   for (const html of pages) {
     const $ = cheerio.load(html)
     $('.ts-offer-card').each((_, card) => {
+      listed += 1
       const link = $(card).find('.ts-offer-card__title-link').first()
       const details = $(card)
         .find('.ts-offer-card-content__list li')
@@ -134,6 +138,7 @@ async function readListings() {
       })
     })
   }
+  assertCollected(SOURCE_KEY, 'CA-CIB', listings.length, listed)
   return listings
 }
 
@@ -200,7 +205,17 @@ export function htmlToText(value: string | null | undefined) {
   return clean(cheerio.load(value ?? '').text())
 }
 
-export async function persistJobs(sourceKey: string, label: string, jobs: ScrapedJob[]) {
+/**
+ * `listed`: French offers the site returned before our filters, for the sources that may
+ * legitimately end up with none for us. Without it, an empty collection is an error.
+ */
+export async function persistJobs(
+  sourceKey: string,
+  label: string,
+  jobs: ScrapedJob[],
+  listed = jobs.length,
+) {
+  assertCollected(sourceKey, label, jobs.length, listed)
   const convexUrl = process.env.CONVEX_URL
   if (!convexUrl) throw new Error('CONVEX_URL is required')
   const client = new ConvexHttpClient(convexUrl)

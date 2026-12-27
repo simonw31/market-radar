@@ -7,6 +7,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { permanentTitleMatch } from './collection-policy'
+import { assertNotSuspended } from './scrape-http'
 
 const SOURCE_KEY = 'amundi'
 const COMPANY = 'Amundi'
@@ -33,6 +34,7 @@ type Listing = {
 
 async function readListings() {
   const firstHtml = await fetchHtml(`${LIST_URL}?page=1&LCID=1036`)
+  assertNotSuspended(COMPANY, firstHtml)
   const firstPage = cheerio.load(firstHtml)
   const pageCount = Math.max(
     1,

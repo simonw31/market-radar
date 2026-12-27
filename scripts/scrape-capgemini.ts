@@ -11,6 +11,7 @@ import {
   permanentSearchTerms,
   wantsPermanent,
 } from './collection-policy'
+import { fetchJson } from './scrape-http'
 
 const SOURCE_KEY = 'capgemini'
 const COMPANY = 'Capgemini'
@@ -38,12 +39,13 @@ async function fetchJobs(term: string, size = 500) {
     country_code: 'fr-fr',
     search: term,
   })
-  const response = await fetch(`${API_URL}?${params}`, {
-    headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-    signal: AbortSignal.timeout(30_000),
+  // Same API as Capgemini's own search page: when it is down, their page is empty too.
+  return await fetchJson<{ data?: CapgeminiJob[] }>(`${API_URL}?${params}`, {
+    label: COMPANY,
+    headers: { 'user-agent': 'MarketRadar/1.0' },
+    attempts: 2,
+    spacingMs: 1_000,
   })
-  if (!response.ok) throw new Error(`${response.status} while fetching Capgemini`)
-  return (await response.json()) as { data?: CapgeminiJob[] }
 }
 
 function normalizeJob(job: CapgeminiJob, permanent = false): ScrapedJob {
@@ -71,7 +73,8 @@ function normalizeJob(job: CapgeminiJob, permanent = false): ScrapedJob {
 }
 
 export async function scrapeCapgemini() {
-  const results = await Promise.all(searchTerms.map((term) => fetchJobs(term)))
+  const results: Array<{ data?: CapgeminiJob[] }> = []
+  for (const term of searchTerms) results.push(await fetchJobs(term))
   // Permanent roles: one extra search per CDI-profile keyword, capped at 50 results.
   if (wantsPermanent()) {
     for (const term of permanentSearchTerms()) results.push(await fetchJobs(term, 50))
@@ -88,7 +91,7 @@ export async function scrapeCapgemini() {
     })
     return kind ? [normalizeJob(job, kind === 'permanent')] : []
   })
-  await persistJobs(SOURCE_KEY, COMPANY, jobs)
+  await persistJobs(SOURCE_KEY, COMPANY, jobs, listings.size)
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

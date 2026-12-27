@@ -14,7 +14,12 @@ import {
   studentContractLabel,
   wantsPermanent,
 } from './collection-policy'
+import { careerSiteCollectors } from './scrape-career-sites'
+import { cachedDetail, fetchJson, SourceError } from './scrape-http'
 
+// Since 16/11/2026 Workday puts a bot challenge in front of most of these sites (HTTP 429 with
+// 'cf-mitigated: challenge'). Sources that also publish on their own career site are read there
+// (see careerSiteCollectors). The others get one light try, then the host is left alone for hours.
 export const workdaySources = [
   {
     key: 'airbus',
@@ -136,6 +141,7 @@ type Facet = {
   facetParameter?: string
   descriptor?: string
   id?: string
+  count?: number
   values?: Facet[]
 }
 type Listing = {
@@ -147,15 +153,17 @@ type Listing = {
 }
 type SearchResult = { total?: number; jobPostings?: Listing[]; facets?: Facet[] }
 
+/** Gentle on purpose: one request at a time per site, 2 s apart. */
+const SPACING = 2_000
+
 async function postSearch(config: Config, body: object) {
-  const response = await fetch(`${config.baseUrl}/jobs`, {
+  return await fetchJson<SearchResult>(`${config.baseUrl}/jobs`, {
+    label: config.name,
     method: 'POST',
     headers: { 'content-type': 'application/json', 'user-agent': 'MarketRadar/1.0' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
+    spacingMs: SPACING,
   })
-  if (!response.ok) throw new Error(`${response.status} while fetching ${config.name}`)
-  return (await response.json()) as SearchResult
 }
 
 function allFacets(facets: Facet[] | undefined) {
@@ -171,12 +179,10 @@ function allFacets(facets: Facet[] | undefined) {
 }
 
 async function readListings(config: Config) {
-  const initial = await postSearch(config, {
-    appliedFacets: {},
-    limit: 1,
-    offset: 0,
-    searchText: '',
-  })
+  // Facet ids are stable: read once, then reused by the following runs.
+  const initial = await cachedDetail(`workday-facets|${config.key}`, () =>
+    postSearch(config, { appliedFacets: {}, limit: 1, offset: 0, searchText: '' }),
+  )
   const facets = allFacets(initial.facets)
   const countryFacet = facets.find(
     (facet) =>
@@ -184,8 +190,11 @@ async function readListings(config: Config) {
       facet.values?.some((value) => value.descriptor?.trim() === 'France'),
   )
   const france = countryFacet?.values?.find((value) => value.descriptor?.trim() === 'France')
-  const usesDetailCountryFilter = ['pwc', 'accenture', 'renault', 'deloitte'].includes(config.key)
-  if ((!countryFacet?.facetParameter || !france?.id) && !usesDetailCountryFilter) return []
+  const usesDetailCountryFilter = ['renault', 'deloitte'].includes(config.key)
+  if ((!countryFacet?.facetParameter || !france?.id) && !usesDetailCountryFilter) {
+    throw new SourceError(`${config.name} : filtre France introuvable sur ${initial.total ?? 0} offres`)
+  }
+  const listed = france?.count ?? initial.total ?? 0
 
   const typeFacet = facets.find(
     (facet) =>
@@ -215,7 +224,7 @@ async function readListings(config: Config) {
 
   const listings = new Map<string, Listing>()
   const searchTexts =
-    ['accenture', 'deloitte'].includes(config.key)
+    config.key === 'deloitte'
       ? ['stage', 'alternance', 'internship', 'apprenti']
       : [usesDetailCountryFilter ? 'France' : '']
   for (const searchText of searchTexts) {
@@ -241,9 +250,9 @@ async function readListings(config: Config) {
       ? [...listings.values()]
       : [...listings.values()].filter((listing) => isStudentOpportunity(listing.title))
   ).map((listing) => ({ listing, permanent: false }))
-  // PwC's site is campus-only. Elsewhere: France facet only (no worker-type facet), one search
-  // per CDI-profile keyword, first 40 results, kept only on a title match.
-  if (!wantsPermanent() || config.key === 'pwc') return selected
+  // Permanent roles: France facet only (no worker-type facet), one search per CDI-profile
+  // keyword, first 40 results, kept only on a title match.
+  if (!wantsPermanent()) return { listed, listings: selected }
   const permanentFacets: Record<string, string[]> = {}
   if (countryFacet?.facetParameter && france?.id) {
     permanentFacets[countryFacet.facetParameter] = [france.id]
@@ -271,20 +280,20 @@ async function readListings(config: Config) {
       offset += 20
     }
   }
-  return [...selected, ...[...permanent.values()].map((listing) => ({ listing, permanent: true }))]
+  return {
+    listed,
+    listings: [
+      ...selected,
+      ...[...permanent.values()].map((listing) => ({ listing, permanent: true })),
+    ],
+  }
 }
-
 
 async function readDetails(
   config: Config,
   { listing, permanent }: { listing: Listing; permanent: boolean },
 ): Promise<ScrapedJob | undefined> {
-  const response = await fetch(`${config.baseUrl}${listing.externalPath}`, {
-    headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-    signal: AbortSignal.timeout(25_000),
-  })
-  if (!response.ok) throw new Error(`${response.status} while fetching ${listing.externalPath}`)
-  const result = (await response.json()) as {
+  type Detail = {
     jobPostingInfo?: {
       id?: string
       title?: string
@@ -297,9 +306,17 @@ async function readDetails(
       country?: { descriptor?: string }
     }
   }
+  const url = `${config.baseUrl}${listing.externalPath}`
+  const result = await cachedDetail(url, () =>
+    fetchJson<Detail>(url, {
+      label: config.name,
+      headers: { 'user-agent': 'MarketRadar/1.0' },
+      spacingMs: SPACING,
+    }),
+  )
   const detail = result.jobPostingInfo ?? {}
   if (
-    ['pwc', 'accenture', 'renault', 'deloitte'].includes(config.key) &&
+    ['renault', 'deloitte'].includes(config.key) &&
     detail.country?.descriptor !== 'France'
   ) {
     return undefined
@@ -330,9 +347,15 @@ async function readDetails(
 }
 
 export async function scrapeWorkday(config: Config) {
-  const listings = await readListings(config)
-  const jobs = (await mapWithConcurrency(listings, 8, (listing) => readDetails(config, listing))).filter(
+  const careerSite = careerSiteCollectors[config.key]
+  if (careerSite) {
+    const { jobs, listed } = await careerSite()
+    await persistJobs(config.key, config.name, jobs, listed)
+    return
+  }
+  const { listings, listed } = await readListings(config)
+  const jobs = (await mapWithConcurrency(listings, 1, (listing) => readDetails(config, listing))).filter(
     (job): job is ScrapedJob => Boolean(job),
   )
-  await persistJobs(config.key, config.name, jobs)
+  await persistJobs(config.key, config.name, jobs, listed)
 }
