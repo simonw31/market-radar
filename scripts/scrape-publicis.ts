@@ -7,10 +7,12 @@ import {
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
 import { fetchJson } from './scrape-http'
+import { publishedDate } from './published-at'
 
 type PublicisJob = {
   data: {
     slug: string
+    posted_date?: string
     req_id?: string
     title: string
     description?: string
@@ -85,6 +87,7 @@ export async function scrapePublicis() {
         location: clean([data.city, data.country].filter(Boolean).join(', ')) || 'France',
         url: `https://careers.publicisgroupe.com/jobs/${data.slug}?lang=fr-FR`,
         description,
+        publishedAt: publishedDate(data.posted_date),
         ...scoreJob(title, service, businessArea, description),
       }
     })

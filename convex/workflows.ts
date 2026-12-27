@@ -1,5 +1,5 @@
 import { v } from 'convex/values'
-import { mutation, query } from './_generated/server'
+import { mutation, query, type QueryCtx } from './_generated/server'
 
 const nodeInput = v.object({
   id: v.string(),
@@ -278,39 +278,47 @@ export const advanceRun = mutation({
   },
 })
 
+/** The first AI step waiting for the worker. */
+export async function nextAutomaticStep(ctx: QueryCtx) {
+  // Look at every running execution: an older run waiting for a human
+  // approval must not block the AI step of a newer one.
+  const runs = await ctx.db.query('workflowRuns').withIndex('by_status_updated', q => q.eq('status', 'running')).order('asc').take(20)
+  for (const run of runs) {
+    if (!run.currentNodeId) continue
+    const step = run.steps.find(item => item.nodeId === run.currentNodeId)
+    if (step?.status !== 'ready') continue
+    const workflow = await ctx.db.get(run.workflowId)
+    const node = workflow?.nodes.find(item => item.id === run.currentNodeId)
+    if (!workflow || !node || node.mode !== 'automatic' || node.status !== 'active') continue
+    const job = await ctx.db.get(run.jobId)
+    if (job) return { run, node, job }
+  }
+  return null
+}
+
 export const claimAutomaticStep = mutation({
   args: {},
   handler: async (ctx) => {
-    // Look at every running execution: an older run waiting for a human
-    // approval must not block the AI step of a newer one.
-    const runs = await ctx.db.query('workflowRuns').withIndex('by_status_updated', q => q.eq('status', 'running')).order('asc').take(20)
-    for (const run of runs) {
-      if (!run.currentNodeId) continue
-      const workflow = await ctx.db.get(run.workflowId)
-      const node = workflow?.nodes.find(item => item.id === run.currentNodeId)
-      const step = run.steps.find(item => item.nodeId === run.currentNodeId)
-      if (!workflow || !node || node.mode !== 'automatic' || node.status !== 'active' || step?.status !== 'ready') continue
-      const job = await ctx.db.get(run.jobId)
-      if (!job) continue
-      const details = await ctx.db.query('jobDetails').withIndex('by_job', q => q.eq('jobId', job._id)).unique()
-      await ctx.db.patch(run._id, {
-        steps: run.steps.map(item => item.nodeId === node.id ? { ...item, status: 'processing', updatedAt: Date.now() } : item),
-        updatedAt: Date.now(),
-      })
-      return {
-        runId: run._id,
-        nodeId: node.id,
-        nodeTitle: node.title,
-        job: {
-          title: job.title,
-          company: job.company,
-          service: job.service,
-          description: details?.description ?? job.description ?? '',
-          skills: job.skills,
-        },
-      }
+    const next = await nextAutomaticStep(ctx)
+    if (!next) return null
+    const { run, node, job } = next
+    const details = await ctx.db.query('jobDetails').withIndex('by_job', q => q.eq('jobId', job._id)).unique()
+    await ctx.db.patch(run._id, {
+      steps: run.steps.map(item => item.nodeId === node.id ? { ...item, status: 'processing', updatedAt: Date.now() } : item),
+      updatedAt: Date.now(),
+    })
+    return {
+      runId: run._id,
+      nodeId: node.id,
+      nodeTitle: node.title,
+      job: {
+        title: job.title,
+        company: job.company,
+        service: job.service,
+        description: details?.description ?? job.description ?? '',
+        skills: job.skills,
+      },
     }
-    return null
   },
 })
 

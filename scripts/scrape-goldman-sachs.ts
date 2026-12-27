@@ -9,6 +9,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { permanentContractLabel, permanentTitleMatch, wantsPermanent } from './collection-policy'
+import { cachedDetail } from './scrape-http'
 
 const SOURCE_KEY = 'goldman-sachs'
 const COMPANY = 'Goldman Sachs'
@@ -150,6 +151,6 @@ async function readDetails({ role, permanent }: { role: Role; permanent: boolean
 
 export async function scrapeGoldmanSachs() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 4, readDetails)
+  const jobs = await mapWithConcurrency(listings, 4, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs(SOURCE_KEY, COMPANY, jobs)
 }

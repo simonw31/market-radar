@@ -14,6 +14,7 @@ import {
   wantsPermanent,
 } from './collection-policy'
 import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const BASE_URL = 'https://apply.careers.microsoft.com'
 
@@ -25,6 +26,7 @@ type Position = {
   locations?: string[]
   location?: string
   jobDescription?: string
+  postedTs?: number
   publicUrl?: string
   positionUrl?: string
   efcustomTextEmploymentType?: string[]
@@ -116,6 +118,7 @@ export async function scrapeMicrosoft() {
       location: clean(detail.location || detail.locations?.join(' · ') || 'France'),
       url: detail.publicUrl || `${BASE_URL}${detail.positionUrl || `/careers/job/${detail.id}`}`,
       description,
+      publishedAt: publishedDate(detail.postedTs),
       ...scoreJob(title, service, businessArea, description),
     }]
   })

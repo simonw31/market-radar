@@ -1,7 +1,9 @@
 import { v } from 'convex/values'
-import { mutation, query } from './_generated/server'
+import { internalMutation, mutation, query } from './_generated/server'
 import { CONTRACT_TYPES } from './lib/scoring'
 import { SETTINGS_KEY, defaultProfiles, normalizeProfile } from './lib/profiles'
+import { checkAvailabilities, syncPipeline } from './lib/matching'
+import { availabilityValidator } from './lib/validators'
 
 const KEY = SETTINGS_KEY
 const profileValidator = v.object({
@@ -23,6 +25,8 @@ const profileValidator = v.object({
   companyFilterMode: v.optional(v.string()),
   companies: v.optional(v.array(v.string())),
   weights: v.object({ tech: v.number(), market: v.number(), fit: v.number() }),
+  availabilities: v.optional(v.array(availabilityValidator)),
+  zones: v.optional(v.array(v.string())),
   // Read-only bookkeeping sent back by the UI; the stored values always win.
   lastScheduleKey: v.optional(v.string()),
   lastReportAt: v.optional(v.number()),
@@ -81,6 +85,7 @@ export const saveProfiles = mutation({
         throw new Error(`Pondérations invalides pour ${profile.name}`)
       }
       if ((profile.maxExperienceYears ?? 0) < 0 || (profile.maxExperienceYears ?? 0) > 30) throw new Error('Tolérance d’expérience invalide')
+      checkAvailabilities(profile.availabilities)
       if (profile.hour < 0 || profile.hour > 23 || profile.weekday < 0 || profile.weekday > 6) throw new Error('Horaire invalide')
       const old = previous.get(profile.id)
       return {
@@ -94,6 +99,9 @@ export const saveProfiles = mutation({
         ownerEmail: emails.includes(profile.ownerEmail?.trim().toLowerCase() ?? '') ? profile.ownerEmail?.trim().toLowerCase() : emails[0],
         targetKeywords: cleanList(profile.targetKeywords),
         excludedKeywords: cleanList(profile.excludedKeywords),
+        // A screen that does not know this field must not erase it.
+        availabilities: profile.availabilities ?? old?.availabilities,
+        zones: profile.zones ?? old?.zones,
         lastScheduleKey: old?.lastScheduleKey,
         lastReportAt: old?.lastReportAt,
       }
@@ -107,11 +115,29 @@ export const saveProfiles = mutation({
       recipient: first.email,
       updatedAt: Date.now(),
     }
-    if (existing) {
-      await ctx.db.patch(existing._id, values)
-      return existing._id
-    }
-    return await ctx.db.insert('radarSettings', { key: KEY, ...values })
+    let id = existing?._id
+    if (id) await ctx.db.patch(id, values)
+    else id = await ctx.db.insert('radarSettings', { key: KEY, ...values })
+    await syncPipeline(ctx, clean.map(normalizeProfile))
+    return id
+  },
+})
+
+/**
+ * Periods one profile is available for. Turns its pipeline and alerts on:
+ *   npx convex run settings:setAvailabilities '{"profileId":"…","availabilities":[…],"zones":["Île-de-France"]}'
+ * Without `zones`, the areas already set are kept; an empty list means everywhere.
+ */
+export const setAvailabilities = internalMutation({
+  args: { profileId: v.string(), availabilities: v.array(availabilityValidator), zones: v.optional(v.array(v.string())) },
+  handler: async (ctx, { profileId, availabilities, zones }) => {
+    checkAvailabilities(availabilities)
+    const settings = await ctx.db.query('radarSettings').withIndex('by_key', (q) => q.eq('key', KEY)).unique()
+    if (!settings?.profiles?.some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
+    const profiles = settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, availabilities, zones: zones ? cleanList(zones) : profile.zones } : profile))
+    await ctx.db.patch(settings._id, { profiles, updatedAt: Date.now() })
+    await syncPipeline(ctx, profiles.map(normalizeProfile))
+    return null
   },
 })
 

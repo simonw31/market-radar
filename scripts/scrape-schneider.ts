@@ -7,10 +7,12 @@ import {
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
 import { fetchJson } from './scrape-http'
+import { publishedDate } from './published-at'
 
 type SchneiderJob = {
   data: {
     slug: string
+    posted_date?: string
     req_id?: string
     title: string
     description?: string
@@ -83,6 +85,7 @@ export async function scrapeSchneider() {
         location: clean(data.full_location || [data.city, data.country].filter(Boolean).join(', ')),
         url: `https://careers.se.com/jobs/${data.slug}?lang=fr-fr`,
         description,
+        publishedAt: publishedDate(data.posted_date),
         ...scoreJob(title, service, businessArea, description),
       }
     })

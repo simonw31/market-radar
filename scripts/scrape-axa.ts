@@ -2,6 +2,7 @@ import { clean, htmlToText, persistJobs, scoreJob } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, studentContractLabel } from './collection-policy'
 import { axaFrance, collectFromSitemap } from './scrape-career-sites'
 import { fetchJson } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // Main channel: recrutement.axa.fr, AXA France's own career site.
 // Complement: the group's site (careers.axa.com), hosted by Jibe, for the other French entities
@@ -25,6 +26,7 @@ type JibeJob = {
     tags3?: string[]
     categories?: Array<{ name?: string }>
     apply_url?: string
+    posted_date?: string
     meta_data?: { canonical_url?: string }
   }
 }
@@ -73,6 +75,7 @@ export async function scrapeAxa() {
       location: clean([offer.city, offer.country].filter(Boolean).join(', ')),
       url: offer.meta_data?.canonical_url || offer.apply_url || `https://careers.axa.com/jobs/${offer.slug}`,
       description,
+      publishedAt: publishedDate(offer.posted_date),
       ...scoreJob(title, entity, area, description),
     })
   }

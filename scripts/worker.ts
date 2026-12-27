@@ -8,7 +8,10 @@ import { setCollectionProfiles } from './collection-policy'
 import { pdfToText, structureCv } from './cv-extract'
 import { checkInbox, inboxWatchEnabled } from './inbox-watcher'
 import { sendWeeklyReport, smtpConfiguration } from './report-email'
-import { scrapeAll, sources, type ScrapeProgress } from './scrape-all'
+import { phoneConfigured, pushToPhone } from './phone'
+import { createScheduler, paceFromEnv } from './scheduler'
+import { withWriteRetry } from './scrape-ca-cib'
+import { observeRuns, runSource, scrapeAll, sources, type ScrapeProgress } from './scrape-all'
 
 const convexUrl = process.env.CONVEX_URL
 if (!convexUrl) throw new Error('CONVEX_URL is required')
@@ -286,6 +289,77 @@ async function scheduledTick() {
   }
 }
 
+// --- Fast rounds: each source at its own pace, around the full daily collection ---
+
+const fastCollect = process.env.FAST_COLLECT_ENABLED !== 'false'
+const scheduler = createScheduler(sources.map((source) => source.sourceKey), paceFromEnv())
+
+observeRuns(async (source, failure) => {
+  const nextAttemptAt = scheduler.settled(source.sourceKey, Date.now(), failure)
+  // The site did answer when our own database was too busy: it is not a breakdown of the source.
+  const error = failure?.database ? undefined : failure?.message
+  await withWriteRetry(() => client.mutation(api.sources.attempted, { key: source.sourceKey, error, nextAttemptAt }))
+})
+
+let paceReadAt = 0
+async function roundsTick() {
+  if (Date.now() - paceReadAt > 5 * 60_000) {
+    paceReadAt = Date.now()
+    scheduler.declare(await client.query(api.sources.pace, {}), Date.now())
+    if (!running) setCollectionProfiles(await loadProfiles())
+  }
+  // The full collection reads every source; meanwhile priority ones keep their own pace.
+  for (const key of scheduler.due(Date.now(), running)) {
+    const source = sources.find((item) => item.sourceKey === key)
+    if (source) void runSource(source).catch((error) => console.error(error instanceof Error ? error.message : String(error)))
+  }
+}
+
+let alerting = false
+async function alertsTick() {
+  if (alerting) return
+  alerting = true
+  try {
+    for (const alert of await client.mutation(api.alerts.tick, { phone: phoneConfigured() })) {
+      const ok = await pushToPhone(alert).then(
+        () => true,
+        (error) => {
+          console.error('Alerte non envoyée au téléphone, nouvel essai plus tard :', error instanceof Error ? error.message : error)
+          return false
+        },
+      )
+      await client.mutation(api.alerts.pushed, { id: alert.id, ok })
+    }
+  } finally {
+    alerting = false
+  }
+}
+
+/** One light question instead of five mutations: the database is asked to act only when needed. */
+let stuckSeenAt = 0
+async function workTick() {
+  const work = await client.query(api.operations.work, {})
+  // Interrupted task: each claim knows after how long to take it back. No need to insist.
+  const retake = work.stuck && Date.now() - stuckSeenAt > 60_000
+  if (retake) stuckSeenAt = Date.now()
+  const report = (label: string) => (error: unknown) => console.error(label, error)
+  if (work.scan) void manualScanTick().catch(report('Manual scan failed'))
+  if (work.send || retake) void sendTick().catch(report('Application send failed'))
+  // These three share the local model: whoever comes first takes it, the others wait their turn.
+  if (work.application || retake) await applicationTick().catch(report('Application build failed'))
+  if (work.cv || retake) await cvExtractionTick().catch(report('CV extraction failed'))
+  if (work.step) await automaticWorkflowTick().catch(report('Workflow AI failed'))
+}
+
+/** Runs again `delayMs` after the end of the previous run, never twice at once. */
+function every(delayMs: number, label: string, task: () => Promise<void>) {
+  const loop = async () => {
+    await task().catch((error) => console.error(label, error instanceof Error ? error.message : error))
+    setTimeout(() => void loop(), delayMs)
+  }
+  void loop()
+}
+
 const recovered = await client.mutation(api.operations.recoverInterrupted, {})
 if (recovered) console.warn(`${recovered} collecte(s) interrompue(s) par le redémarrage marquée(s) en erreur`)
 
@@ -293,15 +367,16 @@ new Cron('* * * * *', { timezone: 'Europe/Paris', protect: true }, () => {
   scheduledTick().catch((error) => console.error('Scheduled radar failed', error))
 })
 
-setInterval(() => void manualScanTick().catch((error) => console.error('Manual scan failed', error)), 3000)
-setInterval(() => void automaticWorkflowTick().catch((error) => console.error('Workflow AI failed', error)), 3000)
 setTimeout(() => void inboxTick(), 30_000)
 setInterval(() => void inboxTick(), 10 * 60 * 1000)
-setInterval(() => void sendTick().catch((error) => console.error('Application send failed', error)), 5000)
-setInterval(() => void applicationTick().catch((error) => console.error('Application build failed', error)), 4000)
-setInterval(() => void cvExtractionTick().catch((error) => console.error('CV extraction failed', error)), 5000)
 setInterval(() => void heartbeat().catch((error) => console.error('Heartbeat failed', error)), 30000)
 await heartbeat()
+setInterval(() => void workTick().catch((error) => console.error('Recherche de travail en échec', error instanceof Error ? error.message : error)), 4000)
+every(60_000, 'Alertes en échec', alertsTick)
+if (fastCollect) {
+  scheduler.start(Date.now(), await client.query(api.sources.pace, {}))
+  every(5_000, 'Collecte rapide en échec', roundsTick)
+}
 
 const profiles = await loadProfiles()
 console.log(
@@ -311,5 +386,5 @@ console.log(
       (profile) =>
         `${profile.name} : ${profile.frequency === 'daily' ? 'chaque jour' : `chaque ${['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'][profile.weekday]}`} à ${String(profile.hour).padStart(2, '0')}:00`,
     )
-    .join(' · ')} (Europe/Paris)`,
+    .join(' · ')} (Europe/Paris) · ${fastCollect ? scheduler.describe() : 'collecte rapide désactivée'} · alertes ${phoneConfigured() ? 'sur le téléphone' : 'sans téléphone (NTFY_URL et NTFY_TOPIC vides)'}`,
 )

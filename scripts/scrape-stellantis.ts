@@ -6,6 +6,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
+import { publishedDate } from './published-at'
 
 const API_URL = 'https://jobsapi-google.m-cloud.io/api/job/search'
 const COMPANY_ID = 'companies/16115603-6c1b-4c45-b544-238a4e6c51b3'
@@ -21,6 +22,7 @@ type StellantisJob = {
   primary_state?: string
   primary_country?: string
   description?: string
+  open_date?: string
   job_type?: string
   seo_url?: string
   url?: string
@@ -81,6 +83,7 @@ export async function scrapeStellantis() {
         ),
         url: clean(job.seo_url || job.url || `https://careers.stellantis.com/job/${job.id}`),
         description,
+        publishedAt: publishedDate(job.open_date),
         ...scoreJob(title, service, businessArea, description),
       }
     })

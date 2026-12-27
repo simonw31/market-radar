@@ -12,6 +12,7 @@ import {
   permanentSearchTerms,
   wantsPermanent,
 } from './collection-policy'
+import { publishedDate } from './published-at'
 
 const SEARCH_URL =
   'https://www.google.com/about/careers/applications/jobs/results/?location=France'
@@ -108,6 +109,7 @@ export async function scrapeGoogle() {
         location: locations.join(' · ') || 'France',
         url: `https://www.google.com/about/careers/applications/jobs/results/${externalId}-${slugify(title)}?location=France`,
         description,
+        publishedAt: publishedDate(Array.isArray(job[12]) ? job[12][0] : undefined),
         ...scoreJob(title, service, businessArea, description),
       }
     })

@@ -27,7 +27,15 @@ const clock = (time: number) =>
   new Date(time).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 
 /** Errors that no retry inside the same run can fix. */
-export class SourceError extends Error {}
+export class SourceError extends Error {
+  constructor(
+    message: string,
+    /** The site asked to be left alone until then. */
+    readonly retryAt?: number,
+  ) {
+    super(message)
+  }
+}
 
 export class HttpStatusError extends SourceError {
   constructor(
@@ -69,7 +77,7 @@ export async function fetchText(url: string, request: PageRequest): Promise<stri
   const state = hostState(url)
   for (let attempt = 1; ; attempt += 1) {
     if (state.pausedUntil > Date.now()) {
-      throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`)
+      throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`, state.pausedUntil)
     }
     const start = Math.max(Date.now(), state.nextSlot)
     state.nextSlot = start + spacingMs
@@ -90,7 +98,7 @@ export async function fetchText(url: string, request: PageRequest): Promise<stri
       if (response.headers.get('cf-mitigated') === 'challenge') {
         state.pausedUntil = Date.now() + CHALLENGE_COOLDOWN
         state.reason = `le site refuse les robots (contrôle anti-robot, HTTP ${status})`
-        throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`)
+        throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`, state.pausedUntil)
       }
       if (status === 429) {
         const asked = retryAfterMs(response.headers.get('retry-after'))
@@ -98,7 +106,7 @@ export async function fetchText(url: string, request: PageRequest): Promise<stri
         if (attempt >= attempts || delay > MAX_INLINE_WAIT) {
           state.pausedUntil = Date.now() + Math.max(asked ?? 0, RATE_LIMIT_COOLDOWN)
           state.reason = 'trop de requêtes (HTTP 429)'
-          throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`)
+          throw new SourceError(`${label} : ${state.reason}, prochain essai après le ${clock(state.pausedUntil)}`, state.pausedUntil)
         }
         state.nextSlot = Math.max(state.nextSlot, Date.now() + delay)
         continue

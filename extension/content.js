@@ -399,7 +399,7 @@
       .then((marked) =>
         panel.update({
           steps: panel.get().steps.map((step) => ({ ...step, status: 'done' })),
-          message: marked ? '🎉 Candidature envoyée. Market Radar la marque « Envoyée » et te proposera une relance dans 7 jours.' : 'Candidature envoyée.',
+          message: marked ? '🎉 Candidature envoyée. Market Radar la marque « Envoyée » et te proposera une relance dans 10 jours.' : 'Candidature envoyée.',
           tone: 'ok',
           collapsed: false,
           actions: marked

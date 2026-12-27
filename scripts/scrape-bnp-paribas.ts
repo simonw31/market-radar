@@ -8,6 +8,8 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, studentContractLabel, wantsPermanent } from './collection-policy'
+import { cachedDetail } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // BNP Paribas group careers site. It sits behind Akamai, which refuses
 // requests that do not look like a browser: send the usual browser headers,
@@ -118,12 +120,13 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
     location: listing.location,
     url: listing.url,
     description,
+    publishedAt: publishedDate(posting.datePosted),
     ...scoring,
   }
 }
 
 export async function scrapeBnpParibas() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 2, readDetails)
+  const jobs = await mapWithConcurrency(listings, 2, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs(SOURCE_KEY, COMPANY, jobs)
 }

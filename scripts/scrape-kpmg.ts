@@ -8,6 +8,8 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { permanentTitleMatch } from './collection-policy'
+import { cachedDetail } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const BASE_URL = 'https://emplois.kpmg.fr'
 const SEARCH_URL = `${BASE_URL}/recherche-d%27offres`
@@ -68,7 +70,9 @@ async function readListings() {
 }
 
 async function readDetails(listing: Listing): Promise<ScrapedJob> {
-  const $ = cheerio.load(await fetchHtml(listing.url))
+  const html = await fetchHtml(listing.url)
+  const $ = cheerio.load(html)
+  const datePosted = html.match(/"datePosted"\s*:\s*"([^"]+)"/)?.[1]
   const description = htmlToText($('.ats-description').first().html() || '')
   return {
     sourceKey: 'kpmg',
@@ -81,6 +85,7 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
     location: listing.location,
     url: listing.url,
     description,
+    publishedAt: publishedDate(datePosted),
     ...scoreJob(
       listing.title,
       listing.service,
@@ -92,6 +97,6 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
 
 export async function scrapeKpmg() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 8, readDetails)
+  const jobs = await mapWithConcurrency(listings, 8, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs('kpmg', 'KPMG', jobs)
 }

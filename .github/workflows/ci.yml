@@ -19,6 +19,8 @@ jobs:
         run: npx tsc --noEmit -p .
       - name: Types (Convex functions)
         run: npx tsc --noEmit -p convex
+      - name: Tests
+        run: npm test
       - name: Lint (UI)
         run: npx biome check src
       - name: Extension syntax

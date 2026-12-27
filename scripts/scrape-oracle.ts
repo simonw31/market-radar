@@ -8,6 +8,7 @@ import {
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, studentContractLabel } from './collection-policy'
 import { cachedDetail, fetchJson } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // Oracle Recruiting Cloud (HCM Candidate Experience): the same public REST API
 // as J.P. Morgan, on each company's own Oracle host. France offers only.
@@ -17,7 +18,7 @@ export const oracleSources = [
 ] as const
 
 type Config = (typeof oracleSources)[number]
-type SearchJob = { Id: string; Title: string; PrimaryLocation: string; JobFamily?: string | null; JobFunction?: string | null }
+type SearchJob = { Id: string; Title: string; PrimaryLocation: string; JobFamily?: string | null; JobFunction?: string | null; PostedDate?: string | null }
 type DetailJob = SearchJob & {
   ShortDescriptionStr?: string | null
   ExternalDescriptionStr?: string | null
@@ -83,6 +84,7 @@ async function readDetails(config: Config, listing: SearchJob): Promise<ScrapedJ
     location: clean(detail.PrimaryLocation),
     url: `${config.host}/hcmUI/CandidateExperience/fr/sites/${config.site}/job/${detail.Id}`,
     description,
+    publishedAt: publishedDate(listing.PostedDate),
     ...scoreJob(detail.Title, service, businessArea, description),
   }
 }

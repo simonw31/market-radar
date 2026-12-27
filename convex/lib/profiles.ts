@@ -1,4 +1,5 @@
 import type { QueryCtx } from '../_generated/server'
+import type { Availability } from './schedule'
 
 export const SETTINGS_KEY = 'radar'
 
@@ -21,6 +22,9 @@ export type RadarProfile = {
   companyFilterMode: string
   companies: string[]
   weights: { tech: number; market: number; fit: number }
+  availabilities?: Availability[]
+  /** Preferred areas ("Île-de-France"). Elsewhere, an offer never rings on its own. */
+  zones?: string[]
   lastScheduleKey?: string
   lastReportAt?: number
 }

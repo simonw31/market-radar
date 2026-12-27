@@ -48,6 +48,7 @@ import {
 	isBlockedRecipient,
 	type Letter,
 } from "../../convex/lib/application";
+import { followUpFrom } from "../../convex/lib/tracking";
 import { SectionHeader, timeAgo } from "./shared";
 
 const statusLabels: Record<string, string> = {
@@ -573,20 +574,28 @@ function EmailSection({
 	const locked = application.status !== "validated";
 
 	if (application.status === "sent") {
-		const followUp = (application.sentAt ?? 0) + 7 * 24 * 60 * 60 * 1000;
+		const followUp =
+			application.followUpAt ?? followUpFrom(application.sentAt ?? 0);
 		return (
 			<Card className="gap-2 px-6">
 				<h3 className="flex items-center gap-2 text-sm font-semibold">
 					<Send className="size-4 text-success" />{" "}
 					{application.sentVia === "portail"
 						? "Envoyée sur le site de l’entreprise"
-						: "Envoyée par email"}
+						: application.sentVia === "email"
+							? "Envoyée par email"
+							: "Envoyée"}
 				</h3>
 				{application.sentVia === "portail" ? (
 					<p className="text-sm text-muted-foreground">
 						Le {sentFormat.format(application.sentAt ?? 0)} sur{" "}
 						<span className="text-foreground">{application.recipient}</span>{" "}
 						(détecté par l’extension).
+					</p>
+				) : application.sentVia !== "email" ? (
+					<p className="text-sm text-muted-foreground">
+						Le {sentFormat.format(application.sentAt ?? 0)}, notée dans le
+						suivi.
 					</p>
 				) : (
 					<p className="text-sm text-muted-foreground">

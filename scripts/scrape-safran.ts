@@ -9,11 +9,12 @@ import {
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, wantsPermanent } from './collection-policy'
 import { assertNotSuspended, cachedDetail, fetchText, SourceError } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const BASE_URL = 'https://safran-mobilite.profils.org'
 const SEARCH_URL = `${BASE_URL}/offre-de-emploi/liste-toutes-offres.aspx?all=1&mode=layer&LCID=1036`
 
-type Listing = { externalId: string; title: string; url: string; permanent: boolean }
+type Listing = { externalId: string; title: string; url: string; permanent: boolean; published: string }
 
 // The site shows 1,000 offers at most whatever the search, so one search per contract type:
 // without it, two thirds of the internships were out of reach.
@@ -27,7 +28,7 @@ async function fetchHtml(url: string) {
   return html
 }
 
-type Card = { url: string; title: string; contract: string }
+type Card = { url: string; title: string; contract: string; published: string }
 
 function readCards(html: string) {
   const $ = cheerio.load(html)
@@ -42,7 +43,7 @@ function readCards(html: string) {
       .find('.ts-offer-card-content__list li')
       .map((__, item) => clean($(item).text()))
       .get()
-    cards.push({ url: new URL(href, BASE_URL).href, title: clean(link.text()), contract: details[2] ?? '' })
+    cards.push({ url: new URL(href, BASE_URL).href, title: clean(link.text()), contract: details[2] ?? '', published: details[1] ?? '' })
   })
   const pageCount = Math.max(
     1,
@@ -121,6 +122,7 @@ async function readDetails(listing: Listing): Promise<ScrapedJob | undefined> {
     location,
     url: listing.url,
     description,
+    publishedAt: publishedDate(listing.published),
     ...scoreJob(listing.title, service, businessArea, description),
   }
 }
@@ -139,6 +141,7 @@ export async function scrapeSafran() {
         title: card.title,
         url: card.url,
         permanent: kind === 'permanent',
+        published: card.published,
       })
     }
   }

@@ -7,7 +7,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { permanentTitleMatch } from './collection-policy'
-import { assertNotSuspended } from './scrape-http'
+import { assertNotSuspended, cachedDetail } from './scrape-http'
 
 const SOURCE_KEY = 'amundi'
 const COMPANY = 'Amundi'
@@ -99,7 +99,7 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
 
 export async function scrapeAmundi() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 6, readDetails)
+  const jobs = await mapWithConcurrency(listings, 6, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs(SOURCE_KEY, COMPANY, jobs)
 }
 
