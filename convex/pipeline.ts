@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type QueryCtx } from './_generated/server'
 import { insertAlert, markAlerted } from './lib/alerting'
 import { activationText, webUrl } from './lib/alertText'
-import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
+import { createSorter, descriptionOf, describeOffer, P1_RANK, pipelineState, termsOf } from './lib/matching'
 import { loadProfile, loadProfiles } from './lib/profiles'
 import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
 import { sourceDirectory } from './lib/sources'
@@ -26,7 +26,7 @@ async function trackingIdFor(ctx: QueryCtx, profileId: string, jobId: Id<'jobs'>
   return applications.find((item) => item.profileId === profileId && item.status !== 'archived')?._id ?? null
 }
 
-type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'pending' | 'alertedAt' | 'triagedAt'>
+type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'instant' | 'pending' | 'alertedAt' | 'triagedAt'>
 
 function toOffer(row: OfferRow, trackingId: string | null) {
   return {
@@ -106,7 +106,8 @@ export const triage = mutation({
   },
 })
 
-const PAGE = 100
+/** Small: a step must stay far under one second, even when the server is busy. */
+const PAGE = 25
 
 /** Sorts the whole active catalogue again, page by page. Never alerts, except one summary the first time. */
 export const rebuild = internalMutation({
@@ -127,10 +128,12 @@ export const rebuild = internalMutation({
     }
     await sorter.flush()
     if (!page.isDone) {
+      await ctx.db.patch(state._id, { rebuildCursor: page.continueCursor, rebuildStepAt: Date.now() })
       // Small steps with a pause: the server is busy and has a write budget.
-      await ctx.scheduler.runAfter(200, internal.pipeline.rebuild, { ...args, cursor: page.continueCursor })
+      await ctx.scheduler.runAfter(100, internal.pipeline.rebuild, { ...args, cursor: page.continueCursor })
       return null
     }
+    await ctx.db.patch(state._id, { rebuildCursor: undefined, rebuildStepAt: undefined })
     if (state.activatedAt) return null
     const now = Date.now()
     await ctx.db.patch(state._id, { activatedAt: now })
@@ -138,7 +141,7 @@ export const rebuild = internalMutation({
     if (!counts.a_trier) return null
     const top = await ctx.db
       .query('matches')
-      .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier').gte('rank', 1e13))
+      .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier').gte('rank', P1_RANK))
       .order('desc')
       .take(300)
     await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })

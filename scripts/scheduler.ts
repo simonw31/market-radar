@@ -1,4 +1,4 @@
-import { sourceDirectory } from '../convex/lib/sources'
+import { preferredSources, sourceDirectory } from '../convex/lib/sources'
 import { DAY_END, DAY_START, isDaytime, nextDaytime } from '../convex/lib/clock'
 
 // When to read each source again. Pure bookkeeping: no network, no timer, so it can be tested
@@ -8,17 +8,18 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
 /** Where the first hours of an offer matter most. Overridden by PRIORITY_SOURCES. */
-const PRIORITY_SECTORS = /banque|asset management|conseil|assurance/i
-export const defaultPriorities = sourceDirectory.filter((source) => PRIORITY_SECTORS.test(source.sector)).map((source) => source.key)
+export const defaultPriorities = preferredSources
 
-/** Three to four minutes each when nothing is in memory: last, and never together. */
+/** Three to four minutes each when nothing is in memory: last. */
 const HEAVY = ['thales', 'safran']
 
 export type PaceConfig = {
   priorities: string[]
   priorityMs: number
   otherMs: number
-  concurrency: number
+  /** Two separate lanes: a slow source never holds back a priority one. */
+  priorityLanes: number
+  otherLanes: number
   /** Gap between two starts during the first round after a restart. */
   firstRoundGapMs: number
 }
@@ -37,13 +38,16 @@ export function paceFromEnv(env: Record<string, string | undefined> = process.en
     priorities: keys.length ? keys : defaultPriorities,
     priorityMs: minutes(env.PRIORITY_INTERVAL_MIN, 30),
     otherMs: minutes(env.OTHER_INTERVAL_MIN, 180),
-    concurrency: 2,
+    priorityLanes: 2,
+    otherLanes: 1,
     firstRoundGapMs: 40_000,
   }
 }
 
 export type SavedPace = { key: string; nextAttemptAt: number | null; errors: number; declared: string | null; until: number | null }
 type Slot = { key: string; next: number; errors: number; running: boolean; declared: string | null; until: number | null }
+
+const DATABASE_RETRY = 10 * MINUTE
 
 /** A source known to be closed or blocked is still tried now and then. */
 const DECLARED_EVERY = 12 * HOUR
@@ -102,29 +106,33 @@ export function createScheduler(keys: string[], config: PaceConfig, random: () =
         Object.assign(slot, { declared: over ? null : item.declared, until: over ? null : item.until })
       }
     },
-    /** Sources to start now. */
-    due(now: number) {
+    /** Sources to start now. `onlyPriorities`: a full collection is already reading the others. */
+    due(now: number, onlyPriorities = false) {
       const running = [...slots.values()].filter((slot) => slot.running)
       const ready = [...slots.values()].filter((slot) => !slot.running && slot.next <= now).sort((a, b) => a.next - b.next)
       const started: string[] = []
-      let heavy = running.some((slot) => HEAVY.includes(slot.key))
+      const priorities = running.filter((slot) => isPriority(slot.key)).length
+      const free = { priority: config.priorityLanes - priorities, other: onlyPriorities ? 0 : config.otherLanes - (running.length - priorities) }
       for (const slot of ready) {
-        if (running.length + started.length >= config.concurrency) break
-        if (HEAVY.includes(slot.key)) {
-          if (heavy) continue
-          heavy = true
-        }
+        const lane = isPriority(slot.key) ? 'priority' : 'other'
+        if (free[lane] <= 0) continue
+        free[lane] -= 1
         slot.running = true
         started.push(slot.key)
       }
       return started
     },
     /** End of an attempt, whoever started it. Returns the date of the next one. */
-    settled(key: string, now: number, failure: { retryAt?: number } | null) {
+    settled(key: string, now: number, failure: { retryAt?: number; database?: boolean } | null) {
       const slot = slots.get(key)
       if (!slot) return undefined
       slot.running = false
       expire(slot, now)
+      // Our own database was too busy: nothing wrong with the site, so come back soon.
+      if (failure?.database) {
+        slot.next = Math.round(now + jitter(DATABASE_RETRY))
+        return slot.next
+      }
       slot.errors = failure ? slot.errors + 1 : 0
       slot.next = nextTime(slot, now, failure?.retryAt)
       return slot.next

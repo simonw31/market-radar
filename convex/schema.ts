@@ -88,6 +88,7 @@ export default defineSchema({
           weights: v.object({ tech: v.number(), market: v.number(), fit: v.number() }),
           // Periods the person is free for. Setting them turns the pipeline and its alerts on.
           availabilities: v.optional(v.array(availabilityValidator)),
+          zones: v.optional(v.array(v.string())),
           lastScheduleKey: v.optional(v.string()),
           lastReportAt: v.optional(v.number()),
         }),
@@ -217,8 +218,10 @@ export default defineSchema({
     triagedAt: v.optional(v.number()),
     // a_trier | gardees | ecartees | hors_dates | aucune
     view: v.string(),
-    // P1 first, then the most recent.
+    // P1 first, then dates that fit, preferred area, preferred sector, and the most recent.
     rank: v.number(),
+    // Rings as soon as it is found: P1 in a preferred area. The others wait for the hourly list.
+    instant: v.optional(v.boolean()),
     // Waiting for an alert: collecte (run not finished) | groupe | resume
     pending: v.optional(v.string()),
     // Set once: an offer never triggers two alerts.
@@ -237,6 +240,9 @@ export default defineSchema({
     // First full sort finished: alerts start from there.
     activatedAt: v.optional(v.number()),
     rebuildId: v.optional(v.number()),
+    // Sort in progress: where it is, and since when. Lets it resume after a failed step.
+    rebuildCursor: v.optional(v.union(v.string(), v.null())),
+    rebuildStepAt: v.optional(v.number()),
   }).index('by_profile', ['profileId']),
   // Health and pace of each source.
   sourceStates: defineTable({

@@ -13,4 +13,7 @@ export const termsValidator = v.object({
   start: v.optional(v.object({ from: v.number(), to: v.number(), label: v.string(), flexible: v.boolean() })),
   asap: v.optional(v.boolean()),
   duration: v.optional(v.object({ min: v.number(), max: v.optional(v.number()), label: v.string(), flexible: v.boolean() })),
+  long: v.optional(v.string()),
+  finalYear: v.optional(v.boolean()),
+  summer: v.optional(v.boolean()),
 })

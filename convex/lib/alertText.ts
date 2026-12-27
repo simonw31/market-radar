@@ -14,6 +14,7 @@ export type AlertOffer = {
   fitReason: string
   firstSeenAt: number
   publishedAt?: number
+  rank: number
 }
 
 const cut = (value: string, max: number) => (value.length > max ? `${value.slice(0, max - 1).trimEnd()}…` : value)
@@ -36,10 +37,8 @@ const fitLabel = (offer: AlertOffer) =>
 const line = (offer: AlertOffer) =>
   `• ${offer.priority === 'P1' ? 'P1, ' : ''}${cut(offer.company, 40)} : ${cut(offer.title, 80)} (${offer.contractKind}, ${cut(offer.location, 30)}, ${offer.fit === 'colle' ? 'dates OK' : 'dates à vérifier'})`
 
-const byPriority = (a: AlertOffer, b: AlertOffer) =>
-  a.priority.localeCompare(b.priority) || Number(b.fit === 'colle') - Number(a.fit === 'colle') || (b.publishedAt ?? b.firstSeenAt) - (a.publishedAt ?? a.firstSeenAt)
-
-export const sortOffers = <T extends AlertOffer>(offers: T[]) => [...offers].sort(byPriority)
+/** Same order as the list to sort. */
+export const sortOffers = <T extends AlertOffer>(offers: T[]) => [...offers].sort((a, b) => b.rank - a.rank)
 
 const links = (offers: AlertOffer[]) =>
   offers
