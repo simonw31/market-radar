@@ -1,7 +1,7 @@
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { alertSettings, deservesAlert, type AlertSettings } from './alertSettings'
+import { alertSettings, deservesAlert, fromMail, type AlertSettings } from './alertSettings'
 import { loadProfiles, type RadarProfile } from './profiles'
 import { classifyFit, readTerms, type Availability } from './schedule'
 import { compileProfile, contractKind, normalize, CONTRACT_TYPES } from './scoring'
@@ -170,8 +170,10 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
         const wanted = (view === 'a_trier' || view === 'hors_dates') && settings !== null && deservesAlert(offer, settings)
         if (!wanted) pending = undefined
         else if (!alertedAt && !pending) {
+          // Known from an email: silent, and not marked, so that the company's site can still announce it.
+          if (fromMail(offer) && (existing || options.quiet) && !options.decision) pending = undefined
           // Offers known before the alerts were turned on are not news.
-          if (options.quiet || options.decision || !(await stateFor(profile.id))?.activatedAt) alertedAt = now
+          else if (options.quiet || options.decision || !(await stateFor(profile.id))?.activatedAt) alertedAt = now
           else pending = 'collecte'
         }
         const row: Row = {

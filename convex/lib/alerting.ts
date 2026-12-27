@@ -1,12 +1,15 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { digestText, offerText, replyText, sortOffers } from './alertText'
-import { quietOf, sharedSettings } from './alertSettings'
+import { fromMail, quietOf, sharedSettings } from './alertSettings'
 import { isQuiet, nextLoud } from './clock'
 
 type Text = { title: string; body: string; url: string | undefined; links: Array<{ label: string; url: string }> }
 
 const MAX_INSTANT = 5
+
+/** In the preferred area and read on a career site. Offers read in emails always wait for the hourly list. */
+const ringsAtOnce = (row: Doc<'matches'>) => Boolean(row.nearby) && !fromMail(row)
 const MAX_JOB_IDS = 100
 
 /**
@@ -64,7 +67,7 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
       kind: 'offre',
       text: offerText(first, Date.now()),
       jobIds: [first.jobId],
-      urgent: first.nearby,
+      urgent: ringsAtOnce(first),
       outOfDates: first.fit === 'ne_colle_pas',
       profileId: first.profileId,
     })
@@ -73,7 +76,7 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
       kind: 'groupe',
       text: digestText(offers),
       jobIds: offers.map((offer) => offer.jobId),
-      urgent: offers.some((offer) => offer.nearby),
+      urgent: offers.some(ringsAtOnce),
     })
   }
   await markAlerted(ctx, offers)
@@ -89,7 +92,7 @@ export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silen
     .withIndex('by_pending', (q) => q.eq('pending', 'collecte').eq('sourceKey', sourceKey))
     .collect()
   if (!rows.length) return
-  const instant = !silent && !isQuiet(Date.now(), quietOf(await sharedSettings(ctx))) ? rows.filter((row) => row.nearby) : []
+  const instant = !silent && !isQuiet(Date.now(), quietOf(await sharedSettings(ctx))) ? rows.filter(ringsAtOnce) : []
   const waiting = rows.filter((row) => !instant.includes(row))
   for (const row of waiting) await ctx.db.patch(row._id, { pending: silent ? 'resume' : 'groupe' })
   const offers = uniqueOffers(instant)
