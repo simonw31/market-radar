@@ -390,7 +390,7 @@ describe('alertes et relecture', () => {
     await tick()
     await scheduled()
     // Without a fingerprint, an offer waits for its full text before it can be reviewed.
-    assert.equal(await db.run(async (ctx) => (await ctx.db.query('jobs').first())?.contentHash), undefined)
+    assert.equal((await find(`${good} longue`, 'hors_dates'))?.jobId, (await db.run(async (ctx) => (await ctx.db.query('jobs').collect()).filter((job) => !job.contentHash)))[0]?._id)
     assert.equal((await find(`${good} longue`, 'hors_dates'))?.score, 100)
     await collect([offer('longue', { description: whole })])
     assert.equal((await find(`${good} longue`))?.fit, 'colle')
