@@ -67,7 +67,9 @@ export async function scrapeGoogle() {
       const locations = Array.isArray(job[9]) ? job[9] : []
       if (seen.has(id)) return []
       if (!locations.some((location) => Array.isArray(location) && location[5] === 'FR')) return []
-      const kind = collectionKind({ title: String(job[1] ?? '') })
+      const title = String(job[1] ?? '')
+      // 'Student Researcher, 2027' is an internship without the word.
+      const kind = collectionKind({ title, text: /\bstudent\b/i.test(title) ? 'internship' : '' })
       if (!kind) return []
       seen.add(id)
       return [{ job: job as unknown[], kind }]
@@ -100,7 +102,7 @@ export async function scrapeGoogle() {
         contractType:
           kind === 'permanent'
             ? permanentContractLabel('Full time')
-            : /intern/i.test(title)
+            : /\bintern(?:ship)?\b|\bstudent\b/i.test(title)
               ? 'Internship'
               : 'Graduate',
         location: locations.join(' · ') || 'France',
@@ -109,5 +111,5 @@ export async function scrapeGoogle() {
         ...scoreJob(title, service, businessArea, description),
       }
     })
-  await persistJobs('google', 'Google', jobs)
+  await persistJobs('google', 'Google', jobs, listings.length)
 }

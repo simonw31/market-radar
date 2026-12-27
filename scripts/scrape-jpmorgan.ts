@@ -7,6 +7,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
+import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
 
 const SOURCE_KEY = 'jpmorgan'
 const COMPANY = 'J.P. Morgan'
@@ -32,12 +33,8 @@ type DetailJob = SearchJob & {
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-    signal: AbortSignal.timeout(25_000),
-  })
-  if (!response.ok) throw new Error(`${response.status} while fetching J.P. Morgan`)
-  return (await response.json()) as T
+  // The API answers a stray 302 now and then: fetchApi retries it.
+  return await fetchApi<T>(url, { label: COMPANY, headers: { 'user-agent': 'MarketRadar/1.0' } })
 }
 
 async function readListings() {
@@ -52,8 +49,10 @@ async function readListings() {
 
 async function readDetails(listing: SearchJob): Promise<ScrapedJob | null> {
   const finder = encodeURIComponent(`ById;Id="${listing.Id}",siteNumber=${SITE_NUMBER}`)
-  const result = await fetchJson<{ items: DetailJob[] }>(
-    `${API_URL.replace('recruitingCEJobRequisitions', 'recruitingCEJobRequisitionDetails')}?expand=all&onlyData=true&finder=${finder}`,
+  const result = await cachedDetail(`${SOURCE_KEY}|${listing.Id}`, () =>
+    fetchJson<{ items: DetailJob[] }>(
+      `${API_URL.replace('recruitingCEJobRequisitions', 'recruitingCEJobRequisitionDetails')}?expand=all&onlyData=true&finder=${finder}`,
+    ),
   )
   const detail = result.items[0]
   if (!detail) return null
@@ -90,5 +89,10 @@ async function readDetails(listing: SearchJob): Promise<ScrapedJob | null> {
 export async function scrapeJpmorgan() {
   const listings = await readListings()
   const details = await mapWithConcurrency(listings, 5, readDetails)
-  await persistJobs(SOURCE_KEY, COMPANY, details.filter((job): job is ScrapedJob => job !== null))
+  await persistJobs(
+    SOURCE_KEY,
+    COMPANY,
+    details.filter((job): job is ScrapedJob => job !== null),
+    listings.length,
+  )
 }

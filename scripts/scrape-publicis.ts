@@ -6,6 +6,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
+import { fetchJson } from './scrape-http'
 
 type PublicisJob = {
   data: {
@@ -32,12 +33,14 @@ async function readPage(page: number) {
   url.searchParams.set('limit', '100')
   url.searchParams.set('country', 'France')
   url.searchParams.set('lang', 'fr-FR')
-  const response = await fetch(url, {
-    headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-    signal: AbortSignal.timeout(30_000),
+  // Jibe (iCIMS) hosts this site: when it is down, two short tries are enough, the next run will tell.
+  return await fetchJson<{ totalCount?: number; jobs?: PublicisJob[] }>(url.href, {
+    label: 'Publicis Groupe',
+    headers: { 'user-agent': 'MarketRadar/1.0' },
+    timeoutMs: 20_000,
+    attempts: 2,
+    spacingMs: 1_000,
   })
-  if (!response.ok) throw new Error(`${response.status} while fetching Publicis Groupe`)
-  return (await response.json()) as { totalCount?: number; jobs?: PublicisJob[] }
 }
 
 export async function scrapePublicis() {
@@ -85,5 +88,5 @@ export async function scrapePublicis() {
         ...scoreJob(title, service, businessArea, description),
       }
     })
-  await persistJobs('publicis', 'Publicis Groupe', jobs)
+  await persistJobs('publicis', 'Publicis Groupe', jobs, listings.length)
 }

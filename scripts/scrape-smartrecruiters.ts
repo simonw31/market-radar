@@ -15,6 +15,8 @@ import {
   studentContractLabel,
   wantsPermanent,
 } from './collection-policy'
+import { collectFromSitemap, veolia } from './scrape-career-sites'
+import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
 
 export const smartRecruiterSources = [
   { key: 'wavestone', name: 'Wavestone', slug: 'Wavestone1', sector: 'Conseil' },
@@ -54,13 +56,8 @@ type Posting = {
 
 const searchTerms = ['stage', 'alternance', 'apprenti', 'intern']
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: { accept: 'application/json', 'user-agent': 'MarketRadar/1.0' },
-    signal: AbortSignal.timeout(25_000),
-  })
-  if (!response.ok) throw new Error(`${response.status} while fetching ${url}`)
-  return (await response.json()) as T
+async function fetchJson<T>(config: Config, url: string): Promise<T> {
+  return await fetchApi<T>(url, { label: config.name, headers: { 'user-agent': 'MarketRadar/1.0' } })
 }
 
 function contractFields(posting: Posting) {
@@ -93,6 +90,7 @@ async function readListings(config: Config) {
         q: term,
       })
       const result = await fetchJson<{ totalFound?: number; content?: Posting[] }>(
+        config,
         `https://api.smartrecruiters.com/v1/companies/${config.slug}/postings?${params}`,
       )
       total = permanentSearch ? 0 : (result.totalFound ?? 0)
@@ -129,8 +127,11 @@ async function readDetails(
   config: Config,
   { posting: listing, permanent }: { posting: Posting; permanent: boolean },
 ): Promise<ScrapedJob> {
-  const detail = await fetchJson<Posting>(
-    `https://api.smartrecruiters.com/v1/companies/${config.slug}/postings/${listing.id}`,
+  const detail = await cachedDetail(`smartrecruiters|${listing.id}`, () =>
+    fetchJson<Posting>(
+      config,
+      `https://api.smartrecruiters.com/v1/companies/${config.slug}/postings/${listing.id}`,
+    ),
   )
   const contract = clean(
     [detail.experienceLevel?.label, detail.typeOfEmployment?.label].filter(Boolean).join(' · '),
@@ -162,8 +163,23 @@ async function readDetails(
   }
 }
 
+/** SmartRecruiters answers 200 with nothing for a company that left: ask before trusting a zero. */
+async function countFrance(config: Config) {
+  const { totalFound = 0 } = await fetchJson<{ totalFound?: number }>(
+    config,
+    `https://api.smartrecruiters.com/v1/companies/${config.slug}/postings?limit=1&country=fr`,
+  )
+  return totalFound
+}
+
 export async function scrapeSmartRecruiter(config: Config) {
+  // Veolia left SmartRecruiters in December 2026 for its own career site.
+  if (config.key === 'veolia') {
+    const { jobs, listed } = await collectFromSitemap(veolia)
+    await persistJobs(config.key, config.name, jobs, listed)
+    return
+  }
   const listings = await readListings(config)
   const jobs = await mapWithConcurrency(listings, 8, (listing) => readDetails(config, listing))
-  await persistJobs(config.key, config.name, jobs)
+  await persistJobs(config.key, config.name, jobs, jobs.length || (await countFrance(config)))
 }

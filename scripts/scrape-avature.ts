@@ -16,6 +16,7 @@ import {
   permanentTitleMatch,
   wantsPermanent,
 } from './collection-policy'
+import { cachedDetail, fetchText } from './scrape-http'
 
 type AvatureConfig = {
   sourceKey: 'totalenergies' | 'loreal'
@@ -64,12 +65,7 @@ type RadancyJob = {
 }
 
 async function fetchHtml(url: string, company: string) {
-  const response = await fetch(url, {
-    headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 MarketRadar/1.0' },
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!response.ok) throw new Error(`${response.status} while fetching ${company}`)
-  return await response.text()
+  return await fetchText(url, { label: company, headers: { accept: 'text/html' }, spacingMs: 200 })
 }
 
 function pageUrl(config: AvatureConfig, term: string, offset: number) {
@@ -124,12 +120,13 @@ async function readListings(config: AvatureConfig) {
       }
     }
   }
-  return [...jobs.values()].filter((job) => {
+  const matching = [...jobs.values()].filter((job) => {
     // Cards show country and contract ('France Regular position', 'Fixed term position'…).
     const kind = collectionKind({ title: job.title, text: job.metadata, contract: job.metadata })
-    // Keyword searches are worldwide: keep French permanent hits only, before any detail fetch.
-    return kind === 'student' || (kind === 'permanent' && /\bFrance\b/i.test(job.metadata))
+    // Keyword searches are worldwide: keep French hits only, before any detail fetch.
+    return Boolean(kind) && /\bFrance\b/i.test(job.metadata)
   })
+  return { listings: matching, listed: jobs.size }
 }
 
 async function scrapeLoreal(config: AvatureConfig) {
@@ -233,9 +230,15 @@ async function toJob(config: AvatureConfig, listing: Listing): Promise<ScrapedJo
   let content = listing.summary
   let metadata = listing.metadata
   if (config.fetchDetails) {
-    const $ = cheerio.load(await fetchHtml(listing.url, config.name))
-    content = htmlToText($('main').html() || $('.article__content').html())
-    metadata = clean($('main').text())
+    const page = await cachedDetail(listing.url, async () => {
+      const $ = cheerio.load(await fetchHtml(listing.url, config.name))
+      return {
+        content: htmlToText($('main').html() || $('.article__content').html()),
+        metadata: clean($('main').text()),
+      }
+    })
+    content = page.content
+    metadata = page.metadata
   }
   if (config.sourceKey === 'totalenergies' && !/\bFrance\b/i.test(metadata)) return undefined
   const title = listing.title
@@ -274,11 +277,11 @@ async function toJob(config: AvatureConfig, listing: Listing): Promise<ScrapedJo
 
 export async function scrapeAvature(config: AvatureConfig) {
   if (config.sourceKey === 'loreal') return await scrapeLoreal(config)
-  const listings = await readListings(config)
+  const { listings, listed } = await readListings(config)
   const jobs = (
-    await mapWithConcurrency(listings, 6, (listing) => toJob(config, listing))
+    await mapWithConcurrency(listings, 3, (listing) => toJob(config, listing))
   ).filter((job): job is ScrapedJob => Boolean(job))
-  await persistJobs(config.sourceKey, config.name, jobs)
+  await persistJobs(config.sourceKey, config.name, jobs, listed)
 }
 
 export const avatureSources = sources

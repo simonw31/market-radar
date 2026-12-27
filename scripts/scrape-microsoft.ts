@@ -13,6 +13,7 @@ import {
   permanentTitleMatch,
   wantsPermanent,
 } from './collection-policy'
+import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
 
 const BASE_URL = 'https://apply.careers.microsoft.com'
 
@@ -43,29 +44,25 @@ async function createSession() {
 }
 
 async function fetchJson<T>(path: string, cookie: string): Promise<T> {
-  const response = await fetch(`${BASE_URL}${path}`, {
-    headers: {
-      accept: 'application/json',
-      cookie,
-      referer: `${BASE_URL}/careers`,
-      'user-agent': 'Mozilla/5.0 MarketRadar/1.0',
-    },
-    signal: AbortSignal.timeout(30_000),
+  return await fetchApi<T>(`${BASE_URL}${path}`, {
+    label: 'Microsoft',
+    headers: { cookie, referer: `${BASE_URL}/careers` },
+    spacingMs: 1_000,
   })
-  if (!response.ok) throw new Error(`${response.status} while fetching Microsoft Careers`)
-  return (await response.json()) as T
 }
 
 export async function scrapeMicrosoft() {
   const cookie = await createSession()
-  const searches = await Promise.all(
-    ['intern', 'apprentice', 'stage', 'alternance'].map((query) =>
-      fetchJson<{ data?: { positions?: Position[] } }>(
-        `/api/pcsx/search?domain=microsoft.com&query=${encodeURIComponent(query)}&location=France&start=0`,
-        cookie,
-      ),
-    ),
-  )
+  const search = (query: string) =>
+    fetchJson<{ data?: { count?: number; positions?: Position[] } }>(
+      `/api/pcsx/search?domain=microsoft.com&query=${encodeURIComponent(query)}&location=France&start=0`,
+      cookie,
+    )
+  // Microsoft often has no student offer in France: the unfiltered count tells a real zero
+  // from a broken search.
+  const listed = (await search('')).data?.count ?? 0
+  const searches: Array<Awaited<ReturnType<typeof search>>> = []
+  for (const query of ['intern', 'apprentice', 'stage', 'alternance']) searches.push(await search(query))
   const listings = new Map<string, Position>()
   for (const result of searches) {
     for (const position of result.data?.positions ?? []) listings.set(String(position.id), position)
@@ -73,10 +70,7 @@ export async function scrapeMicrosoft() {
   // Permanent roles: first results page per CDI-profile keyword, kept only on a title match.
   if (wantsPermanent()) {
     for (const query of permanentSearchTerms()) {
-      const result = await fetchJson<{ data?: { positions?: Position[] } }>(
-        `/api/pcsx/search?domain=microsoft.com&query=${encodeURIComponent(query)}&location=France&start=0`,
-        cookie,
-      )
+      const result = await search(query)
       for (const position of result.data?.positions ?? []) {
         const id = String(position.id)
         if (listings.has(id) || !permanentTitleMatch(position.name)) continue
@@ -85,9 +79,11 @@ export async function scrapeMicrosoft() {
     }
   }
   const details = await mapWithConcurrency([...listings.values()], 4, async (listing) => {
-    const result = await fetchJson<{ data?: Position }>(
-      `/api/pcsx/position_details?position_id=${listing.id}&domain=microsoft.com&hl=en`,
-      cookie,
+    const result = await cachedDetail(`microsoft|${listing.id}`, () =>
+      fetchJson<{ data?: Position }>(
+        `/api/pcsx/position_details?position_id=${listing.id}&domain=microsoft.com&hl=en`,
+        cookie,
+      ),
     )
     return result.data ?? listing
   })
@@ -123,5 +119,5 @@ export async function scrapeMicrosoft() {
       ...scoreJob(title, service, businessArea, description),
     }]
   })
-  await persistJobs('microsoft', 'Microsoft', jobs)
+  await persistJobs('microsoft', 'Microsoft', jobs, listed)
 }
