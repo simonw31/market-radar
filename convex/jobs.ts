@@ -1,6 +1,6 @@
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
-import { mutation, query, type QueryCtx } from './_generated/server'
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import { loadProfile, type RadarProfile } from './lib/profiles'
 import { compileProfile, contractKind, normalize } from './lib/scoring'
 import { createSorter, termsOf } from './lib/matching'
@@ -405,39 +405,54 @@ export const upsertBatch = mutation({
   },
 })
 
+async function closeJobs(ctx: MutationCtx, jobs: Doc<'jobs'>[]) {
+  if (!jobs.length) return
+  const sorter = await createSorter(ctx)
+  for (const job of jobs) {
+    await ctx.db.patch(job._id, { active: false, updatedAt: Date.now() })
+    if (sorter.active) await sorter.sort({ ...job, active: false })
+  }
+  await sorter.flush()
+}
+
+/** Light run: only what changed was sent, and these offers left the site. */
+export const closeOffers = mutation({
+  args: { sourceKey: v.string(), externalIds: v.array(v.string()) },
+  handler: async (ctx, { sourceKey, externalIds }) => {
+    const closed: Doc<'jobs'>[] = []
+    for (const externalId of externalIds) {
+      const job = await ctx.db
+        .query('jobs')
+        .withIndex('by_source_external', (q) => q.eq('sourceKey', sourceKey).eq('externalId', externalId))
+        .unique()
+      if (job?.active) closed.push(job)
+    }
+    await closeJobs(ctx, closed)
+    return null
+  },
+})
+
+/** Full run: closes what this run did not see. Returns where to go on, or null at the end. */
+export const closeMissing = mutation({
+  args: { sourceKey: v.string(), seenAt: v.number(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { sourceKey, seenAt, cursor }): Promise<string | null> => {
+    const page = await ctx.db
+      .query('jobs')
+      .withIndex('by_source_active', (q) => q.eq('sourceKey', sourceKey).eq('active', true))
+      .paginate({ numItems: 50, cursor })
+    await closeJobs(ctx, page.page.filter((job) => job.lastSeenAt < seenAt))
+    return page.isDone ? null : page.continueCursor
+  },
+})
+
 export const finishRun = mutation({
   args: {
     runId: v.id('crawlRuns'),
     sourceKey: v.string(),
-    seenAt: v.number(),
     discovered: v.number(),
     relevant: v.number(),
-    // Light run: only what changed was sent. These offers left the site.
-    gone: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const closed: Doc<'jobs'>[] = []
-    if (args.gone) {
-      for (const externalId of args.gone) {
-        const job = await ctx.db
-          .query('jobs')
-          .withIndex('by_source_external', (q) => q.eq('sourceKey', args.sourceKey).eq('externalId', externalId))
-          .unique()
-        if (job?.active) closed.push(job)
-      }
-    } else {
-      const active = await ctx.db
-        .query('jobs')
-        .withIndex('by_source_active', (q) => q.eq('sourceKey', args.sourceKey).eq('active', true))
-        .collect()
-      closed.push(...active.filter((job) => job.lastSeenAt < args.seenAt))
-    }
-    const sorter = await createSorter(ctx)
-    for (const job of closed) {
-      await ctx.db.patch(job._id, { active: false, updatedAt: Date.now() })
-      if (sorter.active) await sorter.sort({ ...job, active: false })
-    }
-    await sorter.flush()
     await ctx.db.patch(args.runId, {
       finishedAt: Date.now(),
       status: 'success',

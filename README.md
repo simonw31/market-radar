@@ -215,12 +215,14 @@ Les alertes démarrent quand un profil a des **disponibilités** : pour chaque c
 Les commandes d'administration passent par la clé de la base, sans l'afficher :
 
 ```bash
-./ops/run.sh settings:setAvailabilities '{"profileId":"<id du profil>","availabilities":[{"contract":"Stage","startDate":"2027-06-01","endDate":"2027-08-31"},{"contract":"Alternance","startDate":"2027-09-01","months":12}]}'
+./ops/run.sh settings:setAvailabilities '{"profileId":"<id du profil>","availabilities":[{"contract":"Stage","startDate":"2027-06-01","endDate":"2027-08-31"},{"contract":"Alternance","startDate":"2027-09-01","months":12}],"zones":["Île-de-France"]}'
 ```
+
+`zones` est facultatif : hors de ces zones, une offre reste à trier mais ne sonne jamais seule. Pour un stage court, un titre « fin d'études », « PFE », « césure », « pré-embauche » ou « 6 mois » écarte l'offre, sauf si le texte accepte trois mois ou une durée négociable.
 
 L'activation envoie un seul résumé des offres déjà connues, puis :
 
-- une offre P1 part tout de suite, les autres sont groupées une fois par heure ;
+- une offre P1 dans une zone préférée part tout de suite, les autres sont groupées une fois par heure (y compris un P1 réservé aux stages de fin d'études d'après son texte) ;
 - de 22 h à 7 h, tout attend 7 h ;
 - une source qui revient après plus de 48 h de silence donne un seul résumé ;
 - une source muette depuis 24 h est signalée une fois par jour.
@@ -235,7 +237,7 @@ L'activation envoie un seul résumé des offres déjà connues, puis :
 ./ops/run.sh sources:declare '{"keys":["airbus"],"status":"ok"}'
 ```
 
-**Rythme** : `PRIORITY_SOURCES`, `PRIORITY_INTERVAL_MIN` et `OTHER_INTERVAL_MIN`. `FAST_COLLECT_ENABLED=false` ne garde que la collecte quotidienne.
+**Rythme** : `PRIORITY_SOURCES`, `PRIORITY_INTERVAL_MIN` et `OTHER_INTERVAL_MIN`. Les sources prioritaires ont leurs deux places réservées, les autres passent une par une : une source lente ne les retarde pas. `FAST_COLLECT_ENABLED=false` ne garde que la collecte quotidienne.
 
 ## Exploitation
 

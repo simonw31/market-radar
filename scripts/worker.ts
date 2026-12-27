@@ -10,6 +10,7 @@ import { checkInbox, inboxWatchEnabled } from './inbox-watcher'
 import { sendWeeklyReport, smtpConfiguration } from './report-email'
 import { phoneConfigured, pushToPhone } from './phone'
 import { createScheduler, paceFromEnv } from './scheduler'
+import { withWriteRetry } from './scrape-ca-cib'
 import { observeRuns, runSource, scrapeAll, sources, type ScrapeProgress } from './scrape-all'
 
 const convexUrl = process.env.CONVEX_URL
@@ -295,7 +296,9 @@ const scheduler = createScheduler(sources.map((source) => source.sourceKey), pac
 
 observeRuns(async (source, failure) => {
   const nextAttemptAt = scheduler.settled(source.sourceKey, Date.now(), failure)
-  await client.mutation(api.sources.attempted, { key: source.sourceKey, error: failure?.message, nextAttemptAt })
+  // The site did answer when our own database was too busy: it is not a breakdown of the source.
+  const error = failure?.database ? undefined : failure?.message
+  await withWriteRetry(() => client.mutation(api.sources.attempted, { key: source.sourceKey, error, nextAttemptAt }))
 })
 
 let paceReadAt = 0
@@ -305,9 +308,8 @@ async function roundsTick() {
     scheduler.declare(await client.query(api.sources.pace, {}), Date.now())
     if (!running) setCollectionProfiles(await loadProfiles())
   }
-  // The full collection reads every source anyway.
-  if (running) return
-  for (const key of scheduler.due(Date.now())) {
+  // The full collection reads every source; meanwhile priority ones keep their own pace.
+  for (const key of scheduler.due(Date.now(), running)) {
     const source = sources.find((item) => item.sourceKey === key)
     if (source) void runSource(source).catch((error) => console.error(error instanceof Error ? error.message : String(error)))
   }

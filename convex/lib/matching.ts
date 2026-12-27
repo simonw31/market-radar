@@ -2,9 +2,10 @@ import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { loadProfiles, type RadarProfile } from './profiles'
-import { classifyFit, readTerms, type Availability } from './schedule'
+import { classifyFit, readTerms, seemsLong, type Availability } from './schedule'
 import { compileProfile, contractKind, normalize, CONTRACT_TYPES } from './scoring'
-import { displayCompany, sourceNames } from './sources'
+import { displayCompany, preferredSources, sourceNames } from './sources'
+import { inPreferredZone } from './zones'
 
 // Sorting offers for the pipeline happens when they are written: one small row per
 // relevant offer and per profile. Reading the feed never touches the job catalogue.
@@ -13,6 +14,8 @@ export const VIEWS = ['a_trier', 'gardees', 'ecartees', 'hors_dates'] as const
 export type View = (typeof VIEWS)[number]
 type Counts = Record<View, number>
 const NO_COUNTS: Counts = { a_trier: 0, gardees: 0, ecartees: 0, hors_dates: 0 }
+
+const STALLED = 3 * 60_000
 
 const isView = (value: string | undefined): value is View => (VIEWS as readonly string[]).includes(value ?? '')
 /** An empty list still counts: every offer is then "dates to check". */
@@ -32,7 +35,7 @@ export function checkAvailabilities(availabilities: Availability[] | undefined) 
 const criteriaOf = (profile: RadarProfile) =>
   JSON.stringify([
     profile.contractTypes, profile.targetKeywords, profile.excludedKeywords, profile.techRoles, profile.marketFocus,
-    profile.maxExperienceYears, profile.companyFilterMode, profile.companies, profile.weights, profile.availabilities,
+    profile.maxExperienceYears, profile.companyFilterMode, profile.companies, profile.weights, profile.availabilities, profile.zones,
   ])
 
 export async function pipelineState(ctx: QueryCtx, profileId: string) {
@@ -47,9 +50,19 @@ export async function syncPipeline(ctx: MutationCtx, profiles: RadarProfile[]) {
     const criteria = criteriaOf(profile)
     if (state?.criteria === criteria) continue
     const rebuildId = Math.max(Date.now(), (state?.rebuildId ?? 0) + 1)
-    if (state) await ctx.db.patch(state._id, { criteria, rebuildId })
-    else await ctx.db.insert('pipelineStates', { profileId: profile.id, counts: NO_COUNTS, criteria, rebuildId })
+    const progress = { criteria, rebuildId, rebuildCursor: null, rebuildStepAt: Date.now() }
+    if (state) await ctx.db.patch(state._id, progress)
+    else await ctx.db.insert('pipelineStates', { profileId: profile.id, counts: NO_COUNTS, ...progress })
     await ctx.scheduler.runAfter(0, internal.pipeline.rebuild, { profileId: profile.id, rebuildId, cursor: null })
+  }
+}
+
+/** A step can be lost (function killed on a busy server): start again from where it stopped. */
+export async function resumeRebuilds(ctx: MutationCtx, now: number) {
+  for (const state of await ctx.db.query('pipelineStates').collect()) {
+    if (!state.rebuildStepAt || !state.rebuildId || now - state.rebuildStepAt < STALLED) continue
+    await ctx.db.patch(state._id, { rebuildStepAt: now })
+    await ctx.scheduler.runAfter(0, internal.pipeline.rebuild, { profileId: state.profileId, rebuildId: state.rebuildId, cursor: state.rebuildCursor ?? null })
   }
 }
 
@@ -72,6 +85,9 @@ export function offeredContracts(contractType: string, title: string): string[] 
 export const termsOf = (job: { title: string; publishedAt?: number; firstSeenAt: number }, description: string) =>
   readTerms(job.title, description, job.publishedAt ?? job.firstSeenAt)
 
+/** Every P1 ranks above this, every other offer below. */
+export const P1_RANK = 8e13
+
 type Row = Omit<Doc<'matches'>, '_id' | '_creationTime'>
 
 function viewOf(row: Pick<Row, 'triage' | 'active' | 'relevant' | 'fit'>) {
@@ -86,6 +102,7 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
   const contracts = offeredContracts(job.contractType, job.title)
   const terms = job.terms ?? {}
   const { fit, reason } = classifyFit(terms, contracts, profile.availabilities ?? [])
+  const nearby = inPreferredZone(job.location, profile.zones) !== false
   return {
     profileId: profile.id,
     jobId: job._id,
@@ -108,7 +125,13 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     fitReason: reason,
     startLabel: terms.start?.label ?? (terms.asap ? 'dès que possible' : undefined),
     durationLabel: terms.duration?.label,
-    rank: (priority === 'P1' ? 1e13 : 0) + (job.publishedAt ?? job.firstSeenAt),
+    instant: priority === 'P1' && nearby && !(contracts.includes('Stage') && seemsLong(terms)),
+    rank:
+      (priority === 'P1' ? P1_RANK : 0) +
+      (fit === 'colle' ? 4e13 : 0) +
+      (nearby ? 2e13 : 0) +
+      (preferredSources.includes(job.sourceKey) ? 1e13 : 0) +
+      (job.publishedAt ?? job.firstSeenAt),
   }
 }
 

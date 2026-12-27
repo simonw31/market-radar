@@ -1,9 +1,10 @@
+import { preferredSources } from '../convex/lib/sources'
 import { scrapeAmundi } from './scrape-amundi'
 import { scrapeAxa } from './scrape-axa'
 import { scrapeAmazon } from './scrape-amazon'
 import { scrapeBnpParibas } from './scrape-bnp-paribas'
 import { avatureSources, scrapeAvature } from './scrape-avature'
-import { scrapeCaCib } from './scrape-ca-cib'
+import { DatabaseBusyError, scrapeCaCib } from './scrape-ca-cib'
 import { scrapeCapgemini } from './scrape-capgemini'
 import { scrapeDassault } from './scrape-dassault'
 import { scrapeGoldmanSachs } from './scrape-goldman-sachs'
@@ -70,7 +71,7 @@ export const sources = rawSources.map(([sourceKey, name, scrape], index) => ({
 export type Source = (typeof sources)[number]
 
 /** Told about every attempt, whoever started it: pace of the rounds and health of the source. */
-type Observer = (source: Source, failure: { message: string; retryAt?: number } | null) => Promise<void>
+type Observer = (source: Source, failure: { message: string; retryAt?: number; database?: boolean } | null) => Promise<void>
 let observer: Observer | undefined
 export function observeRuns(next: Observer) {
   observer = next
@@ -87,7 +88,7 @@ export function runSource(source: Source): Promise<void> {
       await source.scrape()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      await observer?.(source, { message, retryAt: error instanceof SourceError ? error.retryAt : undefined }).catch(logObserver)
+      await observer?.(source, { message, retryAt: error instanceof SourceError ? error.retryAt : undefined, database: error instanceof DatabaseBusyError }).catch(logObserver)
       throw error
     }
     await observer?.(source, null).catch(logObserver)
@@ -110,9 +111,10 @@ export type ScrapeProgress = {
 export async function scrapeAll(onProgress?: (progress: ScrapeProgress) => void | Promise<void>) {
   const failures: string[] = []
   let completedSources = 0
-  for (let index = 0; index < sources.length; index += 4) {
-    const batch = sources.slice(index, index + 4)
-    await Promise.all(batch.map(async (source) => {
+  // Priority sources first, and four at a time without waiting for the slowest of a group.
+  const waiting = [...sources].sort((a, b) => Number(preferredSources.includes(b.sourceKey)) - Number(preferredSources.includes(a.sourceKey)))
+  const readNext = async () => {
+    for (let source = waiting.shift(); source; source = waiting.shift()) {
       await onProgress?.({
         sourceKey: source.key, sourceName: source.name, status: 'visiting', completedSources,
         totalSources: sources.length, message: `Ouverture de ${source.name} et lecture des annonces…`,
@@ -133,8 +135,9 @@ export async function scrapeAll(onProgress?: (progress: ScrapeProgress) => void 
           totalSources: sources.length, message: `${source.name} en erreur : ${reason}`,
         })
       }
-    }))
+    }
   }
+  await Promise.all(Array.from({ length: 4 }, readNext))
   if (failures.length) console.error(`Sources en erreur — ${failures.join(' | ')}`)
   if (failures.length === sources.length) throw new Error('Toutes les sources ont échoué')
   return { successes: sources.length - failures.length, failures }

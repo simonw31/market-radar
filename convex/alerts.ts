@@ -4,6 +4,7 @@ import { mutation, type MutationCtx } from './_generated/server'
 import { alertOffers, insertAlert, markAlerted, uniqueOffers } from './lib/alerting'
 import { healthText, returnText } from './lib/alertText'
 import { isDaytime, parisTime } from './lib/clock'
+import { resumeRebuilds } from './lib/matching'
 import { silentSources } from './lib/sourceHealth'
 import { sourceNames } from './lib/sources'
 
@@ -47,6 +48,7 @@ export const tick = mutation({
   args: { phone: v.boolean() },
   handler: async (ctx, { phone }) => {
     const now = Date.now()
+    await resumeRebuilds(ctx, now)
     if (isDaytime(now)) {
       const state = await ctx.db.query('alertState').withIndex('by_key', (q) => q.eq('key', 'alerts')).unique()
       const changes: { lastDigestAt?: number; lastHealthDay?: string } = {}

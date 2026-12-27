@@ -158,6 +158,12 @@ export type OfferTerms = {
   asap?: boolean
   /** In months. No `max` for "6 mois minimum". */
   duration?: { min: number; max?: number; label: string; flexible: boolean }
+  /** The title announces a long internship: "fin d'études", "césure"… */
+  long?: string
+  /** Same thing, but said only in the text: a hint, not a refusal. */
+  finalYear?: boolean
+  /** Summer internship: short by nature. */
+  summer?: boolean
 }
 
 /** One period the person is free for: fixed end, or a number of months. */
@@ -205,7 +211,8 @@ const NOT_A_DURATION_BEFORE =
   /(?:experience|\b(?:justifi\w*|anciennete|depuis|since|superieure?s? (?:ou egale? )?a|fort(?:e|s)? de|over|last|past|apres|after|d'essai|trial|probation|moins de|less than|more than|plus de|dernier\w*|tous les|every|within|il y a|sous|age|preavis|remuneration\w*|salaire\w*))[^.;:]{0,22}$/
 const NOT_A_DURATION_AFTER = /^ ?'?(?:d'|of |de )?(?:[a-z]+ ){0,2}(?:experience|anciennete|expertise|d'expertise|existence|ago|presence)/
 
-function readDuration(title: string, body: string): OfferTerms['duration'] {
+/** `atMost`: only durations that start at or below this many months. */
+function readDuration(title: string, body: string, atMost = 36): OfferTerms['duration'] {
   let best: { score: number; terms: NonNullable<OfferTerms['duration']> } | undefined
   for (const [value, inTitle] of [[title, true], [body, false]] as const) {
     for (const match of value.matchAll(DURATION)) {
@@ -216,7 +223,7 @@ function readDuration(title: string, body: string): OfferTerms['duration'] {
       const firstFactor = !match[2] ? factor : /^(?:an|year)/.test(match[2]) ? 12 : /^(?:sem|week)/.test(match[2]) ? 7 / MONTH_DAYS : 1
       const numbers = [Number(match[1]) * firstFactor, ...(match[3] ? [Number(match[3]) * factor] : [])]
       const [min, max] = [Math.min(...numbers), Math.max(...numbers)]
-      if (min < 0.9 || max > 36) continue
+      if (min < 0.9 || max > 36 || min > atMost) continue
       let score = inTitle ? 100 : 0
       if (/(?:duree|duration|length|lasting|periode? of|periode de|pendant)[^.;]{0,30}$/.test(left)) score += 40
       if (/(?:stage|internship|alternance|apprentissage|apprenticeship|contrat|contract|cdd|placement|professionnalisation)\b[^.;:]{0,35}[:(]? ?[^.;:]{0,12}$/.test(left)) score += 40
@@ -312,7 +319,7 @@ function readMoment(text: string, ref: Date, borrowedYear?: number): Moment | nu
 }
 
 const START_STRONG =
-  /(?:\bdebut\w*|demarr\w*|\bstart\w*|commen\w*|begin\w*|a partir (?:de|du)|a compter (?:de|du)|prise de (?:poste|fonction)|a pourvoir|disponib\w*|available|\bperiode|date d'(?:entree|arrivee|embauche)|integration|availability|\bdes\b(?: le)?|as of)[^.;!?]{0,28}$/
+  /(?:\bdebut\w*|demarr\w*|\bstart\w*|commen\w*|begin\w*|a partir (?:de|du|d')|a compter (?:de|du|d')|prise de (?:poste|fonction)|a pourvoir|disponib\w*|available|\bperiode|date d'(?:entree|arrivee|embauche)|integration|availability|\bdes\b(?: le)?|as of)[^.;!?]{0,28}$/
 const START_WEAK = /(?:\bpour|\ben|\bin|\bfrom|\bfor|\bdu|\bde|\bentre|between|stage|internship|alternance|:|-|\()\s?(?:le |the )?$/
 // Dates of something else: publication, graduation, deadline, end of contract, company news.
 const NOT_A_START =
@@ -332,6 +339,8 @@ function readStart(title: string, body: string, ref: Date): { start?: OfferTerms
       let second = follower ? readMoment(follower, ref) : null
       let first = readMoment(text, ref, second?.hasYear ? new Date(second.from).getUTCFullYear() : undefined)
       if (!first) continue
+      // A law or a merger from years ago is not a start date.
+      if (first.to < ref.getTime() - 365 * DAY_MS) continue
       // "décembre ou janvier 2027": the borrowed year belongs to the second month.
       if (second && !first.hasYear && first.from > second.to) first = readMoment(text, ref, new Date(second.from).getUTCFullYear() - 1) ?? first
       if (second && !second.hasYear && first.hasYear) {
@@ -345,7 +354,7 @@ function readStart(title: string, body: string, ref: Date): { start?: OfferTerms
       if (/^rentree/.test(text)) score = Math.max(score, 50)
       if (inTitle && (first.hasYear || second?.hasYear || !AMBIGUOUS_WORDS.test(text))) score = Math.max(score, 80)
       // "May", "Mars", "Juin" may be a verb, a planet or a street: they need a year or a clear lead.
-      if (!first.hasYear && !second?.hasYear && AMBIGUOUS_WORDS.test(text) && !/(?:partir (?:de|du)|compter (?:de|du)|debut\w*|start\w*|des|demarr\w*|date) ?:? ?(?:le |in |en |the )?(?:mi-|debut |fin )?$/.test(left)) continue
+      if (!first.hasYear && !second?.hasYear && AMBIGUOUS_WORDS.test(text) && !/(?:partir (?:de|du|d')|compter (?:de|du|d')|debut\w*|start\w*|des|demarr\w*|date) ?:? ?(?:le |in |en |the )?(?:mi-|debut |fin )?$/.test(left)) continue
       if (first.hasYear || second?.hasYear) score += score ? 5 : 0
       if (!score || (best && best.score >= score)) continue
       const between = /(?:entre|between)[^.;]{0,10}$/.test(left)
@@ -364,6 +373,27 @@ function readStart(title: string, body: string, ref: Date): { start?: OfferTerms
   return best ? { start: best.start, end: best.end } : {}
 }
 
+// Six months in practice, even when the text does not say so.
+const LONG_INTERNSHIP = /\b(?:(?:stage )?(?:de )?fin d'? ?etudes?|p\.?f\.?e\b\.?|pre[- ]?embauche|(?:annee de )?cesure|gap year|end[- ]of[- ]studies|final[- ]year)/
+const LONG_LABELS: Array<[RegExp, string]> = [
+  [/embauche/, 'pré-embauche'],
+  [/cesure|gap/, 'césure'],
+  [/./, 'fin d’études'],
+]
+const FINAL_YEAR = /\bstages? (?:de )?fin d'? ?etudes?|\bpfe\b|derniere annee (?:d'|de |en )(?:ecole|etudes|master|cycle|formation|cursus)|final[- ]year (?:student|internship|project)/
+const SUMMER = /\bsummer\b|(?:\bstages?|\bjobs?|\bstagiaires?|\bcontrat) (?:d'|de l'|en )?ete\b|\bete 20\d{2}\b/
+const SUMMER_RANGE = /\bjuin ?(?:20\d{2} )?(?:a|-|\/|au) ?(?:fin )?aout\b|\bjune (?:to|-) august\b/
+/** "durée négociable", "durée : 3 à 6 mois selon ton école" */
+const FLEXIBLE_DURATION = /\b(?:duree|duration)\b[^.;!?]{0,30}(?:negociable|flexible|modulable|adaptable|ajustable|a definir|a convenir|selon (?:vos|tes|votre|ton|le profil))/
+
+/** Months. Someone free for no longer than this cannot take a six-month internship. */
+const SHORT_STAY = 4
+
+function nextSummer(ref: Date) {
+  const year = ref.getUTCFullYear() + (ref.getUTCMonth() >= 7 ? 1 : 0)
+  return { ...monthSpan(year, 6, 8), label: `été ${year}`, flexible: false }
+}
+
 const ASAP = /(?:des que possible|\basap\b|as soon as possible|au plus (?:tot|vite)|immediate(?:ly|ment)?\b)/
 const ASAP_LEAD = /(?:debut|demarr\w*|start\w*|date|periode|a pourvoir|prise de poste|disponib\w*|available|commen\w*)[^.;!?]{0,40}(?:des que possible|\basap\b|as soon as possible|au plus (?:tot|vite)|immediate(?:ly|ment)?\b)/
 const FLEXIBLE_START = /(?:date (?:de debut|de demarrage)|debut|start(?:ing)? date|demarrage)[^.;]{0,25}(?:flexible|negociable|a definir|a convenir|modulable)/
@@ -373,14 +403,24 @@ export function readTerms(title: string, description: string, reference: number)
   const ref = new Date(reference)
   const cleanTitle = cleanTerms(title)
   const body = cleanTerms(description)
+  const summer = SUMMER.test(cleanTitle) || SUMMER_RANGE.test(cleanTitle)
   // "2027 Summer Analyst", "Summer Internship Program 2027"
-  const summerYear = /\b(?:summer|ete)\b/.test(cleanTitle) ? cleanTitle.match(/20\d{2}/)?.[0] : undefined
+  const wholeSummer = SUMMER_RANGE.test(cleanTitle)
+  const summerYear = wholeSummer || /\b(?:summer|ete)\b/.test(cleanTitle) ? cleanTitle.match(/20\d{2}/)?.[0] : undefined
   const { start: found, end } = readStart(cleanTitle, body, ref)
-  const start = summerYear ? { ...monthSpan(Number(summerYear), 6, 8), label: `été ${summerYear}`, flexible: false } : found
+  const start = summerYear ? { ...monthSpan(Number(summerYear), 6, 8), label: `été ${summerYear}`, flexible: false } : wholeSummer ? nextSummer(ref) : (found ?? (summer ? nextSummer(ref) : undefined))
   let duration = readDuration(cleanTitle, body)
   if (!duration && start && end && !summerYear) {
     const months = Math.round((end + DAY_MS - start.from) / (MONTH_DAYS * DAY_MS))
     if (months >= 1 && months <= 36) duration = { min: months, max: months, label: `${months} mois`, flexible: false }
+  }
+  const long = cleanTitle.match(LONG_INTERNSHIP)?.[0]
+  // The title says six months or "fin d'études"; the text may still accept three, or be open to discussion.
+  if (!/alternan|apprenti/.test(cleanTitle) && (long || (duration && duration.min > SHORT_STAY))) {
+    const accepted = readDuration('', body, SHORT_STAY)
+    if (accepted) duration = accepted
+    else if (duration && FLEXIBLE_DURATION.test(body)) duration = { ...duration, flexible: true }
+    else if (FLEXIBLE_DURATION.test(body)) duration = { min: 6, max: 6, label: 'durée', flexible: true }
   }
   const flexible = FLEXIBLE_START.test(body)
   const asap = !start && (ASAP_LEAD.test(body) || ASAP.test(cleanTitle))
@@ -388,6 +428,9 @@ export function readTerms(title: string, description: string, reference: number)
     ...(start ? { start: { ...start, flexible: start.flexible || flexible } } : {}),
     ...(asap ? { asap } : {}),
     ...(duration ? { duration } : {}),
+    ...(long ? { long: LONG_LABELS.find(([pattern]) => pattern.test(long))?.[1] } : {}),
+    ...(!long && FINAL_YEAR.test(body) ? { finalYear: true } : {}),
+    ...(summer ? { summer } : {}),
   }
 }
 
@@ -413,8 +456,15 @@ function judgeStart(terms: OfferTerms, wanted: number): Verdict {
   return flexible ? { level: 1, reason: `début ${label}, annoncé flexible` } : { level: 0, reason: `début ${label}` }
 }
 
+/** No length given, but aimed at final-year students: probably six months. */
+export const seemsLong = (terms: OfferTerms) => !terms.duration && !terms.summer && Boolean(terms.long || terms.finalYear)
+
 function judgeDuration(terms: OfferTerms, wanted: number | undefined): Verdict {
-  if (!terms.duration) return { level: 1, reason: 'durée non précisée' }
+  if (!terms.duration) {
+    if (wanted && wanted <= SHORT_STAY && terms.summer) return { level: 2, reason: 'stage d’été' }
+    if (wanted && wanted <= SHORT_STAY && terms.long) return { level: 0, reason: `stage de ${terms.long}, durée non précisée` }
+    return { level: 1, reason: seemsLong(terms) ? 'stage de fin d’études, durée non précisée' : 'durée non précisée' }
+  }
   const { min, max, label, flexible } = terms.duration
   if (!wanted) return { level: 1, reason: label }
   const close = 0.35

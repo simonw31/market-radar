@@ -23,6 +23,8 @@ export type RadarProfile = {
   companies: string[]
   weights: { tech: number; market: number; fit: number }
   availabilities?: Availability[]
+  /** Preferred areas ("Île-de-France"). Elsewhere, an offer never rings on its own. */
+  zones?: string[]
   lastScheduleKey?: string
   lastReportAt?: number
 }
