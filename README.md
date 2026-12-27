@@ -88,7 +88,7 @@ Le parcours d'une candidature, de l'annonce à la relance, avec les étapes qui 
 - **100 % local.** La base (Convex), l'IA (Ollama, modèle `qwen3.5:4b`) et le rendu des PDF tournent sur ta machine. Aucune clé d'API, aucun service payant.
 - **Aucune candidature automatique.** Un email de candidature part seulement après validation et confirmation explicites, avec au plus 10 envois par 24 h. L'extension remplit, tu cliques « Envoyer ».
 - **Mots de passe.** L'extension n'en stocke aucun : la connexion automatique utilise le gestionnaire de mots de passe de Chrome ou 1Password.
-- **Boîte mail en lecture seule.** Rien n'est lu comme « lu », déplacé ou supprimé. Seuls les emails de recruteurs sont gardés (objet et extrait).
+- **Boîte mail en lecture seule.** Rien n'est lu comme « lu », déplacé ou supprimé. Seule écriture possible : déposer un brouillon que tu as demandé, jamais envoyé. Seuls les emails de recruteurs sont gardés (objet et extrait).
 - **Pas de comptes utilisateurs.** L'application fait confiance à quiconque peut l'atteindre. Ne l'expose jamais telle quelle sur Internet (voir [Sur un VPS](#sur-un-vps)).
 
 ## Architecture
@@ -238,6 +238,10 @@ L'activation envoie un seul résumé des offres déjà connues, puis :
 ```
 
 **Rythme** : `PRIORITY_SOURCES`, `PRIORITY_INTERVAL_MIN` et `OTHER_INTERVAL_MIN`. `FAST_COLLECT_ENABLED=false` ne garde que la collecte quotidienne.
+
+### Brouillons (facultatif)
+
+Le compagnon sur le Mac peut faire déposer un mail prêt à relire, avec ses PDF, dans le dossier des brouillons de la messagerie (`pipeline:createDraft`). Il passe par le même compte IMAP que le suivi des réponses, sur une connexion séparée. Rien n'est jamais envoyé par ce chemin. Le texte et les PDF sont effacés du serveur une fois le brouillon déposé, ou au bout de 7 jours.
 
 ## Exploitation
 

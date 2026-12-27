@@ -11,6 +11,7 @@
 import type * as alerts from "../alerts.js";
 import type * as applications from "../applications.js";
 import type * as candidates from "../candidates.js";
+import type * as drafts from "../drafts.js";
 import type * as jobs from "../jobs.js";
 import type * as lib_alertText from "../lib/alertText.js";
 import type * as lib_alerting from "../lib/alerting.js";
@@ -46,6 +47,7 @@ declare const fullApi: ApiFromModules<{
   alerts: typeof alerts;
   applications: typeof applications;
   candidates: typeof candidates;
+  drafts: typeof drafts;
   jobs: typeof jobs;
   "lib/alertText": typeof lib_alertText;
   "lib/alerting": typeof lib_alerting;

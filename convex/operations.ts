@@ -135,6 +135,8 @@ export const work = query({
       send: await application('sending'),
       application: (await application('queued')) || (await application('rendering')),
       cv: await candidate('queued'),
+      // The date rather than a yes or no: the answer stays the same while it waits.
+      draftAt: (await ctx.db.query('drafts').withIndex('by_next', q => q.gt('nextAt', 0)).first())?.nextAt ?? null,
       stuck: (await application('sending-busy')) || (await application('generating')) || (await application('rendering-busy')) || (await candidate('extracting')),
     }
   },

@@ -2,8 +2,10 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type QueryCtx } from './_generated/server'
+import { deleteFiles, MAX_FILES, MAX_TOTAL_BYTES } from './drafts'
 import { insertAlert, markAlerted } from './lib/alerting'
 import { activationText, webUrl } from './lib/alertText'
+import { EMAIL_PATTERN } from './lib/application'
 import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
 import { loadProfile, loadProfiles } from './lib/profiles'
 import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
@@ -367,3 +369,76 @@ export const recordTracking = mutation({
   },
 })
 
+/** Where the Mac sends a PDF for a draft. */
+export const draftUploadUrl = mutation({
+  args: {},
+  handler: async (ctx) => await ctx.storage.generateUploadUrl(),
+})
+
+const oneLine = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max)
+
+/** Puts a draft in the queue of the worker. Safe to send twice. It is never sent as an email. */
+export const createDraft = mutation({
+  args: {
+    clientId: v.string(),
+    trackingClientId: v.string(),
+    to: v.string(),
+    subject: v.string(),
+    body: v.string(),
+    attachments: v.array(v.object({ storageId: v.id('_storage'), filename: v.string() })),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    if (!args.clientId.trim() || args.clientId.length > 200) throw new Error('Identifiant du brouillon manquant')
+    const existing = await ctx.db.query('drafts').withIndex('by_client', (q) => q.eq('clientId', args.clientId)).first()
+    if (existing && existing.status !== 'erreur') {
+      // Sent again with new copies of the files: only the first ones are useful.
+      const known = new Set(existing.attachments.map((file) => file.storageId))
+      await deleteFiles(ctx, args.attachments.map((file) => file.storageId).filter((file) => !known.has(file)))
+      return existing._id
+    }
+
+    const to = args.to.trim()
+    // The person may not know the address yet: a draft without one is fine.
+    if (to && !EMAIL_PATTERN.test(to)) throw new Error('Adresse du destinataire invalide')
+    if (args.body.length > 20_000) throw new Error('Message trop long')
+    if (args.attachments.length > MAX_FILES) throw new Error(`${MAX_FILES} pièces jointes au plus`)
+    let total = 0
+    for (const { storageId } of args.attachments) {
+      const file = await ctx.db.system.get(storageId)
+      if (!file) throw new Error('Pièce jointe introuvable : envoie-la de nouveau')
+      total += file.size
+    }
+    if (total > MAX_TOTAL_BYTES) throw new Error('Pièces jointes trop lourdes : 15 Mo au plus en tout')
+
+    const values = {
+      trackingClientId: args.trackingClientId,
+      to,
+      subject: oneLine(args.subject, 300),
+      body: args.body,
+      attachments: args.attachments.map(({ storageId, filename }) => ({ storageId, filename: oneLine(filename.replace(/[/\\]/g, '-'), 150) || 'document.pdf' })),
+      status: 'en_attente',
+      error: undefined,
+      openUrl: undefined,
+      attempts: 0,
+      nextAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }
+    if (!existing) return await ctx.db.insert('drafts', { clientId: args.clientId, ...values })
+    await ctx.db.patch(existing._id, values)
+    return existing._id
+  },
+})
+
+export const draft = query({
+  args: { clientId: v.string() },
+  handler: async (ctx, { clientId }) => {
+    const found = await ctx.db.query('drafts').withIndex('by_client', (q) => q.eq('clientId', clientId)).first()
+    return {
+      status: (found?.status ?? 'erreur') as 'en_attente' | 'pret' | 'erreur',
+      error: found ? (found.error ?? null) : 'Brouillon introuvable',
+      openUrl: found?.openUrl ?? null,
+    }
+  },
+})
