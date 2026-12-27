@@ -3,7 +3,8 @@ import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { scoreJob } from '../convex/lib/scoring'
 import { permanentTitleMatch } from './collection-policy'
-import { assertCollected, assertNotSuspended } from './scrape-http'
+import { planWrite } from './write-plan'
+import { assertCollected, assertNotSuspended, cachedDetail } from './scrape-http'
 
 // Scoring lives in convex/lib/scoring.ts so ingestion, the radar, reports and
 // migrations always agree. Re-exported for the connectors.
@@ -45,6 +46,8 @@ export type ScrapedJob = {
   totalScore: number
   priority: string
   relevant: boolean
+  /** Given by the site, never guessed. */
+  publishedAt?: number
 }
 
 export function clean(value: string | undefined) {
@@ -138,8 +141,7 @@ async function readListings() {
       })
     })
   }
-  assertCollected(SOURCE_KEY, 'CA-CIB', listings.length, listed)
-  return listings
+  return { listings, listed }
 }
 
 async function readDetails(listing: Listing): Promise<ScrapedJob> {
@@ -221,11 +223,11 @@ export async function persistJobs(
   const client = new ConvexHttpClient(convexUrl)
   const runId = await client.mutation(api.jobs.startRun, { sourceKey })
   const seenAt = Date.now()
-  const storedJobs = jobs.map((job) => ({ ...job, description: job.description.slice(0, 3500) }))
+  const { toSend, gone, commit } = planWrite(sourceKey, jobs.map((job) => ({ ...job, description: job.description.slice(0, 3500) })))
   try {
-    for (let index = 0; index < storedJobs.length; index += 20) {
-      const jobs = storedJobs.slice(index, index + 20)
-      await withWriteRetry(() => client.mutation(api.jobs.upsertBatch, { jobs, seenAt }))
+    for (let index = 0; index < toSend.length; index += 20) {
+      const batch = toSend.slice(index, index + 20)
+      await withWriteRetry(() => client.mutation(api.jobs.upsertBatch, { jobs: batch, seenAt }))
     }
     await withWriteRetry(() =>
       client.mutation(api.jobs.finishRun, {
@@ -234,10 +236,12 @@ export async function persistJobs(
         seenAt,
         discovered: jobs.length,
         relevant: jobs.filter((job) => job.relevant).length,
+        gone,
       }),
     )
+    commit()
     console.log(
-      `${label}: ${jobs.length} offres collectées, ${jobs.filter((job) => job.relevant).length} pertinentes`,
+      `${label}: ${jobs.length} offres collectées, ${jobs.filter((job) => job.relevant).length} pertinentes${gone ? ` (${toSend.length} nouvelles ou modifiées, ${gone.length} retirées)` : ''}`,
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -247,36 +251,9 @@ export async function persistJobs(
 }
 
 export async function scrapeCaCib() {
-  const convexUrl = process.env.CONVEX_URL
-  if (!convexUrl) throw new Error('CONVEX_URL is required')
-  const client = new ConvexHttpClient(convexUrl)
-  const runId = await client.mutation(api.jobs.startRun, { sourceKey: SOURCE_KEY })
-  const seenAt = Date.now()
-
-  try {
-    const listings = await readListings()
-    const jobs = await mapWithConcurrency(listings, 3, readDetails)
-    for (let index = 0; index < jobs.length; index += 20) {
-      const batch = jobs.slice(index, index + 20).map((job) => ({ ...job, description: job.description.slice(0, 3500) }))
-      await withWriteRetry(() => client.mutation(api.jobs.upsertBatch, { jobs: batch, seenAt }))
-    }
-    await withWriteRetry(() =>
-      client.mutation(api.jobs.finishRun, {
-        runId,
-        sourceKey: SOURCE_KEY,
-        seenAt,
-        discovered: jobs.length,
-        relevant: jobs.filter((job) => job.relevant).length,
-      }),
-    )
-    console.log(
-      `CA-CIB: ${jobs.length} offres collectées, ${jobs.filter((job) => job.relevant).length} pertinentes`,
-    )
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    await client.mutation(api.jobs.failRun, { runId, error: message })
-    throw error
-  }
+  const { listings, listed } = await readListings()
+  const jobs = await mapWithConcurrency(listings, 3, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
+  await persistJobs(SOURCE_KEY, 'CA-CIB', jobs, listed)
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

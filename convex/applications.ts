@@ -15,6 +15,7 @@ import {
   selectionValidator,
 } from './lib/application'
 import { loadProfile } from './lib/profiles'
+import { followUpFrom } from './lib/tracking'
 import { computeSchedule, describeSchedule } from './lib/schedule'
 import { contractKind } from './lib/scoring'
 import { displayCompany } from './lib/sources'
@@ -32,7 +33,8 @@ export const list = query({
   args: {},
   handler: async (ctx) => {
     const items = await ctx.db.query('applications').withIndex('by_updated').order('desc').take(100)
-    return items.map((item) => ({
+    // Prepared on the Mac: they only exist in the tracking screen.
+    return items.filter((item) => item.status !== 'suivi').map((item) => ({
       _id: item._id,
       jobTitle: item.jobTitle,
       company: item.company,
@@ -252,7 +254,7 @@ export const completeSend = mutation({
     const now = Date.now()
     await ctx.db.patch(id, {
       status: 'sent', sentVia: 'email', sentAt: now, messageId, sentFrom: from, sendError: undefined, updatedAt: now,
-      outcome: 'envoyee', outcomeAt: now, followUpAt: now + 7 * 24 * 60 * 60 * 1000,
+      outcome: 'envoyee', outcomeAt: now, followUpAt: followUpFrom(now),
       events: [...(application?.events ?? []), { at: now, type: 'envoyee', source: 'email' }],
     })
   },
@@ -444,7 +446,7 @@ export const markApplied = mutation({
       updatedAt: now,
       outcome: 'envoyee',
       outcomeAt: now,
-      followUpAt: now + 7 * 24 * 60 * 60 * 1000,
+      followUpAt: followUpFrom(now),
       events: [...(application.events ?? []), { at: now, type: 'envoyee', source: 'extension', subject: portal.slice(0, 120) }],
     })
     return true

@@ -13,6 +13,7 @@ import {
   permanentTitleMatch,
   wantsPermanent,
 } from './collection-policy'
+import { publishedDate } from './published-at'
 
 type AmazonJob = {
   id: string
@@ -27,6 +28,7 @@ type AmazonJob = {
   business_category?: string
   is_intern?: boolean
   university_job?: boolean
+  posted_date?: string
 }
 
 const searchTerms = ['intern', 'stage', 'alternance', 'apprentice', 'apprenti', 'student']
@@ -102,6 +104,7 @@ export async function scrapeAmazon() {
       location: clean(job.location || 'France'),
       url: new URL(job.job_path || `/en/jobs/${job.id}`, 'https://www.amazon.jobs').toString(),
       description,
+      publishedAt: publishedDate(job.posted_date),
       ...scoreJob(title, service, businessArea, description),
     }
   })

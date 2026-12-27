@@ -3,6 +3,8 @@ import type { Doc } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
 import { loadProfile, type RadarProfile } from './lib/profiles'
 import { compileProfile, contractKind, normalize } from './lib/scoring'
+import { createSorter, termsOf } from './lib/matching'
+import { recordSuccess } from './lib/sourceHealth'
 import { displayCompany, sourceDirectory, sourceNames } from './lib/sources'
 
 const jobInput = v.object({
@@ -25,6 +27,7 @@ const jobInput = v.object({
   totalScore: v.number(),
   priority: v.string(),
   relevant: v.boolean(),
+  publishedAt: v.optional(v.number()),
 })
 
 const DAY = 24 * 60 * 60 * 1000
@@ -305,9 +308,17 @@ export const reportData = query({
   },
 })
 
+const RUN_HISTORY = 30 * DAY
+
 export const startRun = mutation({
   args: { sourceKey: v.string() },
   handler: async (ctx, args) => {
+    // Fast rounds write many of these lines: only the last month is useful.
+    const old = await ctx.db
+      .query('crawlRuns')
+      .withIndex('by_source_started', (q) => q.eq('sourceKey', args.sourceKey).lt('startedAt', Date.now() - RUN_HISTORY))
+      .take(20)
+    for (const run of old) await ctx.db.delete(run._id)
     return await ctx.db.insert('crawlRuns', {
       sourceKey: args.sourceKey,
       startedAt: Date.now(),
@@ -335,7 +346,7 @@ const comparedFields = [
   'relevant',
 ] as const
 
-function sameJob(existing: Doc<'jobs'>, job: Omit<typeof jobInput.type, 'description'>) {
+function sameJob(existing: Doc<'jobs'>, job: Omit<typeof jobInput.type, 'description' | 'publishedAt'>) {
   return (
     existing.active &&
     existing.description === undefined &&
@@ -349,43 +360,48 @@ export const upsertBatch = mutation({
   args: { jobs: v.array(jobInput), seenAt: v.number() },
   handler: async (ctx, args) => {
     const now = Date.now()
-    for (const { description, ...job } of args.jobs) {
+    const sorter = await createSorter(ctx)
+    for (const { description, publishedAt: published, ...job } of args.jobs) {
       const existing = await ctx.db
         .query('jobs')
         .withIndex('by_source_external', (q) => q.eq('sourceKey', job.sourceKey).eq('externalId', job.externalId))
         .unique()
-      let jobId = existing?._id
-      if (!existing) {
-        jobId = await ctx.db.insert('jobs', {
-          ...job,
-          active: true,
-          firstSeenAt: args.seenAt,
-          lastSeenAt: args.seenAt,
-          updatedAt: now,
-        })
-      } else if (sameJob(existing, job)) {
+      const details = existing
+        ? await ctx.db
+            .query('jobDetails')
+            .withIndex('by_job', (q) => q.eq('jobId', existing._id))
+            .unique()
+        : null
+      // Sites push the date forward when they refresh an offer: the first one is the real one.
+      const dates = [existing?.publishedAt, published && published > 0 ? Math.min(published, now) : undefined]
+      const publishedAt = dates.some(Boolean) ? Math.min(...dates.filter((date): date is number => Boolean(date))) : undefined
+      const firstSeenAt = existing?.firstSeenAt ?? args.seenAt
+      const same = Boolean(existing && sameJob(existing, job))
+      if (existing && same && existing.terms && existing.publishedAt === publishedAt && details?.description === description) {
         // Unchanged offer: a tiny write instead of rewriting everything keeps
         // collections under the 4 MiB/s write budget of self-hosted Convex.
         if (existing.lastSeenAt !== args.seenAt) await ctx.db.patch(existing._id, { lastSeenAt: args.seenAt })
-      } else {
-        await ctx.db.patch(existing._id, {
-          ...job,
-          // Explicitly clear stale values (undefined removes the field).
-          requiredExperienceYears: job.requiredExperienceYears,
-          description: undefined,
-          active: true,
-          lastSeenAt: args.seenAt,
-          updatedAt: now,
-        })
+        continue
       }
-      if (!jobId) continue
-      const details = await ctx.db
-        .query('jobDetails')
-        .withIndex('by_job', (q) => q.eq('jobId', jobId))
-        .unique()
+      const values = {
+        ...job,
+        // Explicitly clear stale values (undefined removes the field).
+        requiredExperienceYears: job.requiredExperienceYears,
+        description: undefined,
+        publishedAt,
+        terms: termsOf({ title: job.title, publishedAt, firstSeenAt }, description),
+        active: true,
+        lastSeenAt: args.seenAt,
+        updatedAt: existing && same ? existing.updatedAt : now,
+      }
+      const jobId = existing?._id ?? (await ctx.db.insert('jobs', { ...values, firstSeenAt }))
+      if (existing) await ctx.db.patch(jobId, values)
       if (!details) await ctx.db.insert('jobDetails', { jobId, description, updatedAt: now })
       else if (details.description !== description) await ctx.db.patch(details._id, { description, updatedAt: now })
+      const stored = sorter.active ? await ctx.db.get(jobId) : null
+      if (stored) await sorter.sort(stored)
     }
+    await sorter.flush()
   },
 })
 
@@ -396,23 +412,39 @@ export const finishRun = mutation({
     seenAt: v.number(),
     discovered: v.number(),
     relevant: v.number(),
+    // Light run: only what changed was sent. These offers left the site.
+    gone: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const jobs = await ctx.db
-      .query('jobs')
-      .withIndex('by_source_external', (q) => q.eq('sourceKey', args.sourceKey))
-      .collect()
-    for (const job of jobs) {
-      if (job.active && job.lastSeenAt < args.seenAt) {
-        await ctx.db.patch(job._id, { active: false, updatedAt: Date.now() })
+    const closed: Doc<'jobs'>[] = []
+    if (args.gone) {
+      for (const externalId of args.gone) {
+        const job = await ctx.db
+          .query('jobs')
+          .withIndex('by_source_external', (q) => q.eq('sourceKey', args.sourceKey).eq('externalId', externalId))
+          .unique()
+        if (job?.active) closed.push(job)
       }
+    } else {
+      const active = await ctx.db
+        .query('jobs')
+        .withIndex('by_source_active', (q) => q.eq('sourceKey', args.sourceKey).eq('active', true))
+        .collect()
+      closed.push(...active.filter((job) => job.lastSeenAt < args.seenAt))
     }
+    const sorter = await createSorter(ctx)
+    for (const job of closed) {
+      await ctx.db.patch(job._id, { active: false, updatedAt: Date.now() })
+      if (sorter.active) await sorter.sort({ ...job, active: false })
+    }
+    await sorter.flush()
     await ctx.db.patch(args.runId, {
       finishedAt: Date.now(),
       status: 'success',
       discovered: args.discovered,
       relevant: args.relevant,
     })
+    await recordSuccess(ctx, args.sourceKey, args.discovered, args.runId)
   },
 })
 

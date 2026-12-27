@@ -15,6 +15,7 @@ import {
   wantsPermanent,
 } from './collection-policy'
 import { cachedDetail, fetchJson, fetchText, HttpStatusError, SourceError } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // Companies whose applicant tracking system turns robots away, but which publish the same
 // offers on their own career site. Only pages their robots.txt leaves open are read: the XML
@@ -95,6 +96,7 @@ type OfferPage = {
   locations: string[]
   inFrance: boolean
   description: string
+  publishedAt?: number
 }
 
 type PostalAddress = {
@@ -109,6 +111,7 @@ type JobPosting = {
   description?: string
   qualifications?: string
   employmentType?: string | string[]
+  datePosted?: string
   occupationalCategory?: string
   skills?: string | string[]
   identifier?: { value?: string } | string
@@ -204,6 +207,7 @@ function parseOffer(site: SitemapSite, url: string, html: string): OfferPage {
     locations: [...new Set(locations)],
     inFrance: Boolean(site.franceOnly) || french.length > 0,
     description: clean(`${text(posting.description)} ${text(posting.qualifications)}`),
+    publishedAt: publishedDate(posting.datePosted),
   }
 }
 
@@ -257,6 +261,7 @@ function toJob(site: SitemapSite, url: string, offer: OfferPage): ScrapedJob | u
     location: offer.locations.join(' · ') || 'France',
     url,
     description: offer.description,
+    publishedAt: offer.publishedAt,
     ...scoreJob(offer.title, service, businessArea, offer.description),
   }
 }
@@ -300,6 +305,7 @@ type PwcOffer = {
   company?: string
   jobtype?: string
   iso?: string
+  date?: string
   apply?: string
 }
 
@@ -333,6 +339,7 @@ async function collectPwc(): Promise<Collected> {
       location: clean(`${offer.location ?? ''}, France`).replace(/^, /, ''),
       url: (offer.apply ?? '').replace(/\/apply$/, '') || 'https://carrieres.pwc.fr/fr/stage-offres.html',
       description,
+      publishedAt: publishedDate(offer.date),
       ...scoreJob(title, service, businessArea, description),
     }]
   })
@@ -375,9 +382,9 @@ async function collectEiffage(): Promise<Collected> {
   })
   const jobs = await mapWithConcurrency(matching, 3, async ({ hit, kind }): Promise<ScrapedJob> => {
     const url = `${EIFFAGE}${hit.url}`
-    const description = await cachedDetail(url, async () => {
+    const { description, publishedAt } = await cachedDetail(url, async () => {
       const { posting } = readPosting(await fetchText(url, { label: 'Eiffage', spacingMs: SPACING }))
-      return htmlToText(posting?.description)
+      return { description: htmlToText(posting?.description), publishedAt: publishedDate(posting?.datePosted) }
     })
     const title = clean(hit.title)
     const service = clean([hit.job, hit.group].filter(Boolean).join(' · ')) || sector
@@ -397,6 +404,7 @@ async function collectEiffage(): Promise<Collected> {
       location: clean([hit.city, 'France'].filter(Boolean).join(', ')),
       url,
       description,
+      publishedAt,
       ...scoreJob(title, service, sector, description),
     }
   })
@@ -414,6 +422,7 @@ type NvidiaPosition = {
   locations?: string[]
   positionUrl?: string
   jobDescription?: string
+  postedTs?: number
 }
 
 async function collectNvidia(): Promise<Collected> {
@@ -455,6 +464,7 @@ async function collectNvidia(): Promise<Collected> {
       location: places.join(' · '),
       url: `${NVIDIA}${listing.positionUrl ?? `/careers/job/${listing.id}`}`,
       description,
+      publishedAt: publishedDate(listing.postedTs ?? detail.postedTs),
       ...scoreJob(title, service, 'Big Tech', description),
     }]
   })

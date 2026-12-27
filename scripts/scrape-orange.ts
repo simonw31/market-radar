@@ -12,6 +12,7 @@ import {
   permanentSearchTerms,
   wantsPermanent,
 } from './collection-policy'
+import { publishedDate } from './published-at'
 
 type OrangeJob = {
   jobId: string
@@ -25,6 +26,8 @@ type OrangeJob = {
   multi_category?: string[]
   ml_skills?: string[]
   descriptionTeaser?: string
+  dateCreated?: string
+  postedDate?: string
   ml_job_parser?: {
     descriptionTeaser_ats?: string
     descriptionTeaser_keyword?: string
@@ -106,6 +109,7 @@ export async function scrapeOrange() {
         location: clean(job.location || 'France'),
         url: `https://orange.jobs/fr/fr/job/${job.jobSeqNo || job.jobId}`,
         description,
+        publishedAt: publishedDate(job.dateCreated ?? job.postedDate),
         ...scoreJob(title, service, businessArea, description),
       }
     })

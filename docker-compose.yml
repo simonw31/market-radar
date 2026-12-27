@@ -89,6 +89,14 @@ services:
       IMAP_PORT: ${IMAP_PORT:-993}
       IMAP_USER: ${IMAP_USER:-}
       IMAP_PASS: ${IMAP_PASS:-}
+      # Pace of each source, on top of the daily collection
+      FAST_COLLECT_ENABLED: ${FAST_COLLECT_ENABLED:-true}
+      PRIORITY_SOURCES: ${PRIORITY_SOURCES:-}
+      PRIORITY_INTERVAL_MIN: ${PRIORITY_INTERVAL_MIN:-30}
+      OTHER_INTERVAL_MIN: ${OTHER_INTERVAL_MIN:-180}
+      # Alerts on the phone (empty = none)
+      NTFY_URL: ${NTFY_URL:-}
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
       TZ: ${TZ:-Europe/Paris}
     depends_on:
       backend:

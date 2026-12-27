@@ -26,6 +26,7 @@ et suit les réponses dans ta boîte mail. Rien ne sort de ton serveur. Rien n'e
 |---|---|
 | **Radar** | Collecte les offres de stage, d'alternance et de CDI sur 56 sites carrière (banques, conseil, industrie, tech). Chaque offre reçoit un score sur 100 et une priorité P1/P2/P3. Les offres publiées depuis moins de 24 h portent le tag « Vient de sortir ». |
 | **Profils** | Plusieurs profils par installation (par exemple toi et ta colocataire) : contrats visés, mots-clés, expérience maximale, entreprises, poids du score. Chaque profil a son propre radar et son rapport. |
+| **Alertes** | Banques, gestion d'actifs, conseil et assurance relus toutes les 30 minutes en journée, le reste toutes les 3 heures. Une offre nouvelle, pertinente et compatible avec tes dates arrive sur ton téléphone (ntfy, facultatif). |
 | **Rapports** | Un email quotidien ou hebdomadaire avec les nouvelles offres pertinentes. Facultatif. |
 | **Candidatures** | Ton CV maître (importé depuis un PDF puis vérifié par toi) sert de base. Pour chaque offre, l'IA locale choisit les expériences et les compétences à mettre en avant et écrit une accroche. Le CV et la lettre sont assemblés à partir de gabarits et rendus en PDF avec Typst, en 70 à 90 secondes. |
 | **Extension Chrome** | Sur Workday, Talentsoft, SmartRecruiters et en mode générique sur Taleo, SuccessFactors, TalentLink, iCIMS ou Avature : connexion, remplissage, CV et lettre joints. Elle s'arrête toujours avant le bouton « Envoyer ». |
@@ -207,6 +208,35 @@ Dans `.env` :
 
 Puis `docker compose up -d worker`.
 
+### Alertes et disponibilités (facultatif)
+
+Les alertes démarrent quand un profil a des **disponibilités** : pour chaque contrat, une date de début et une date de fin (`endDate`) ou une durée (`months`). Chaque offre est alors classée d'après son titre et sa description : elle colle, elle est à vérifier (date ou durée non précisée), ou elle ne colle pas (jamais d'alerte).
+
+Les commandes d'administration passent par la clé de la base, sans l'afficher :
+
+```bash
+./ops/run.sh settings:setAvailabilities '{"profileId":"<id du profil>","availabilities":[{"contract":"Stage","startDate":"2027-06-01","endDate":"2027-08-31"},{"contract":"Alternance","startDate":"2027-09-01","months":12}]}'
+```
+
+L'activation envoie un seul résumé des offres déjà connues, puis :
+
+- une offre P1 part tout de suite, les autres sont groupées une fois par heure ;
+- de 22 h à 7 h, tout attend 7 h ;
+- une source qui revient après plus de 48 h de silence donne un seul résumé ;
+- une source muette depuis 24 h est signalée une fois par jour.
+
+**Téléphone** : `NTFY_URL` et `NTFY_TOPIC` dans `.env`, puis `docker compose up -d worker`. Le sujet ntfy sert de mot de passe : choisis un nom long et aléatoire. Les notifications ne contiennent que des informations publiques des annonces.
+
+**Source fermée ou bloquée** : la déclarer évite les alertes de panne. Elle reste interrogée environ deux fois par jour, et la déclaration tombe d'elle-même dès qu'elle rend de nouveau des offres.
+
+```bash
+./ops/run.sh sources:declare '{"keys":["ca-cib","amundi"],"status":"suspendue","until":"2027-01-05"}'
+./ops/run.sh sources:declare '{"keys":["airbus"],"status":"bloquee","note":"Contrôle anti-robot"}'
+./ops/run.sh sources:declare '{"keys":["airbus"],"status":"ok"}'
+```
+
+**Rythme** : `PRIORITY_SOURCES`, `PRIORITY_INTERVAL_MIN` et `OTHER_INTERVAL_MIN`. `FAST_COLLECT_ENABLED=false` ne garde que la collecte quotidienne.
+
 ## Exploitation
 
 | Action | Commande |
@@ -214,6 +244,7 @@ Puis `docker compose up -d worker`.
 | Mettre à jour (code, fonctions, application) | `./ops/update.sh` |
 | Sauvegarder toute la base, PDF compris | `./ops/backup.sh` → `backups/` |
 | Voir les journaux | `docker compose logs -f worker` |
+| Lancer une fonction d'administration | `./ops/run.sh <module:fonction> '<arguments JSON>'` |
 | État des services | `docker compose ps` |
 | Clé admin du tableau Convex | `docker exec market-radar-convex /convex/generate_admin_key.sh` |
 
@@ -237,11 +268,12 @@ npm run worker            # collecte, IA et PDF (Ollama et Typst requis)
 | `scripts/` | Worker, collecteurs (`scrape-*.ts`), IA, rendu PDF, SMTP, IMAP |
 | `templates/` | Gabarits Typst du CV et de la lettre |
 | `extension/` | Extension Chrome (Manifest V3, JavaScript sans build) |
-| `ops/` | Mise à jour et sauvegarde |
+| `ops/` | Mise à jour, sauvegarde, administration |
+| `tests/` | Tests (`npm test`), sur une base simulée |
 
 Ajouter une entreprise : un collecteur dans `scripts/scrape-<nom>.ts` (beaucoup réutilisent `scrape-workday.ts`, `scrape-smartrecruiters.ts` ou `scrape-successfactors.ts`), puis une entrée dans `convex/lib/sources.ts`.
 
-Vérifications : `npx tsc --noEmit -p . && npx tsc --noEmit -p convex && npx biome check src`.
+Vérifications : `npm test && npx tsc --noEmit -p . && npx tsc --noEmit -p convex && npx biome check src`.
 
 ## Limites connues
 

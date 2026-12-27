@@ -11,6 +11,7 @@ import {
   permanentTitleMatch,
   wantsPermanent,
 } from './collection-policy'
+import { publishedDate } from './published-at'
 
 const APP_ID = 'SDMQTD2J9T'
 const SEARCH_KEY = 'a5c6f4c87dea9aac0732631cd87583b2'
@@ -34,6 +35,7 @@ type LvmhHit = {
   profile?: string
   additionalInformation?: string
   link?: string
+  publicationTimestamp?: number
 }
 
 async function search(query: string, filters: string, hitsPerPage: number) {
@@ -99,6 +101,7 @@ export async function scrapeLvmh() {
       location: clean([hit.city, hit.countryRegion || hit.country].filter(Boolean).join(', ')),
       url: hit.link || `https://www.lvmh.com/fr/nous-rejoindre/nos-offres/${hit.objectID}`,
       description,
+      publishedAt: publishedDate(hit.publicationTimestamp),
       ...scoreJob(title, service, businessArea, description),
     }
   })

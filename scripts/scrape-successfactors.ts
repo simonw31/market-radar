@@ -12,6 +12,7 @@ import {
   permanentSearchTerms,
   wantsPermanent,
 } from './collection-policy'
+import { publishedDate } from './published-at'
 
 export const successFactorsSources = [
   { key: 'ey', name: 'EY', sector: 'Big 5 · Conseil', baseUrl: 'https://careers.ey.com' },
@@ -83,6 +84,7 @@ export async function scrapeSuccessFactors(config: Config) {
         location: locationFromTitle(title),
         url: link,
         description,
+        publishedAt: publishedDate($(item).find('pubDate').first().text()),
         ...scoreJob(title, service, config.sector, description),
       })
     })

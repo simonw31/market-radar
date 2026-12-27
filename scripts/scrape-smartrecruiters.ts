@@ -17,6 +17,7 @@ import {
 } from './collection-policy'
 import { collectFromSitemap, veolia } from './scrape-career-sites'
 import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
+import { publishedDate } from './published-at'
 
 export const smartRecruiterSources = [
   { key: 'wavestone', name: 'Wavestone', slug: 'Wavestone1', sector: 'Conseil' },
@@ -41,6 +42,7 @@ type Posting = {
   id: string
   name: string
   postingUrl?: string
+  releasedDate?: string
   company?: { name?: string }
   location?: { fullLocation?: string; city?: string; country?: string }
   department?: { label?: string }
@@ -159,6 +161,7 @@ async function readDetails(
       detail.postingUrl ??
       `https://jobs.smartrecruiters.com/${config.slug}/${encodeURIComponent(detail.id)}`,
     description,
+    publishedAt: publishedDate(listing.releasedDate ?? detail.releasedDate),
     ...scoreJob(title, service, businessArea, description),
   }
 }

@@ -1,5 +1,6 @@
 import { mutation, query } from './_generated/server'
 import { v } from 'convex/values'
+import { nextAutomaticStep } from './workflows'
 
 const STATUS_KEY = 'worker'
 
@@ -113,6 +114,29 @@ export const recoverInterrupted = mutation({
       if (run.status === 'running') await ctx.db.patch(run._id, { status: 'error', finishedAt: Date.now(), error: 'Interrompue par un redémarrage du worker' })
     }
     return running.length
+  },
+})
+
+/**
+ * Is there something to do? One light query (cached while nothing changes) that the worker
+ * asks every few seconds, instead of five mutations. `stuck`: a task was interrupted midway,
+ * the matching claim decides when to pick it up again.
+ */
+export const work = query({
+  args: {},
+  handler: async (ctx) => {
+    const application = async (status: string) =>
+      Boolean(await ctx.db.query('applications').withIndex('by_status', q => q.eq('status', status)).first())
+    const candidate = async (status: string) =>
+      Boolean(await ctx.db.query('candidates').withIndex('by_status', q => q.eq('status', status)).first())
+    return {
+      scan: Boolean(await ctx.db.query('scanRequests').withIndex('by_status_requested', q => q.eq('status', 'queued')).first()),
+      step: Boolean(await nextAutomaticStep(ctx)),
+      send: await application('sending'),
+      application: (await application('queued')) || (await application('rendering')),
+      cv: await candidate('queued'),
+      stuck: (await application('sending-busy')) || (await application('generating')) || (await application('rendering-busy')) || (await candidate('extracting')),
+    }
   },
 })
 

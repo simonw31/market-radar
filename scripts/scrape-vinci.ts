@@ -13,6 +13,8 @@ import {
   permanentSearchTerms,
   wantsPermanent,
 } from './collection-policy'
+import { cachedDetail } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const BASE_URL = 'https://jobs.vinci.com'
 const FRANCE_PATH = '/en/search-jobs/France/14420/2/3017382/46/2/50/2'
@@ -98,6 +100,7 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
     location: listing.location || 'France',
     url: listing.url,
     description,
+    publishedAt: publishedDate(jsonLd?.datePosted),
     ...scoreJob(title, service, businessArea, description),
   }
 }
@@ -145,6 +148,8 @@ export async function scrapeVinci() {
     })
     return kind ? [{ ...listing, permanent: kind === 'permanent' }] : []
   })
-  const jobs = await mapWithConcurrency(selectedListings, 6, readDetails)
+  const jobs = await mapWithConcurrency(selectedListings, 6, (listing) =>
+    cachedDetail(JSON.stringify(listing), () => readDetails(listing)),
+  )
   await persistJobs('vinci', 'VINCI', jobs)
 }

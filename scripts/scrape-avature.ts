@@ -17,6 +17,7 @@ import {
   wantsPermanent,
 } from './collection-policy'
 import { cachedDetail, fetchText } from './scrape-http'
+import { publishedDate } from './published-at'
 
 type AvatureConfig = {
   sourceKey: 'totalenergies' | 'loreal'
@@ -57,6 +58,7 @@ type RadancyJob = {
   title?: string
   employmentType?: string | string[]
   description?: string
+  datePosted?: string
   identifier?: { value?: string }
   hiringOrganization?: { name?: string }
   jobLocation?: Array<{
@@ -211,10 +213,13 @@ async function scrapeLoreal(config: AvatureConfig) {
       location: addresses.filter(Boolean).join(' · ') || listing.metadata || 'France',
       url: listing.url,
       description,
+      publishedAt: publishedDate(detail.datePosted),
       ...scoreJob(title, service, businessArea, description),
     } satisfies ScrapedJob
   }
-  const jobs = await mapWithConcurrency([...listings.values()], 6, readJob)
+  const jobs = await mapWithConcurrency([...listings.values()], 6, (listing) =>
+    cachedDetail(JSON.stringify([listing, permanentUrls.has(listing.url)]), () => readJob(listing)),
+  )
   await persistJobs(
     config.sourceKey,
     config.name,
@@ -271,6 +276,8 @@ async function toJob(config: AvatureConfig, listing: Listing): Promise<ScrapedJo
     location,
     url: listing.url,
     description: content,
+    // Search cards of TotalEnergies end with the date: "17-12-2026".
+    publishedAt: publishedDate(listing.metadata.match(/\b\d{2}-\d{2}-20\d{2}\b/)?.[0]),
     ...scoreJob(title, service, businessArea, content),
   }
 }

@@ -7,6 +7,7 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
+import { publishedDate } from './published-at'
 
 const API_URL = 'https://www.3ds.com/apisearch/card_search_api'
 
@@ -64,6 +65,7 @@ export async function scrapeDassault() {
         location: clean(job.content_info_2_value || 'France'),
         url: path ? new URL(path, 'https://www.3ds.com').href : 'https://www.3ds.com/careers/jobs',
         description,
+        publishedAt: publishedDate(job.content_start_datetime),
         ...scoreJob(title, service, businessArea, description),
       }
     })

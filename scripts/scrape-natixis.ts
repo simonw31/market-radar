@@ -7,6 +7,8 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel, studentContractLabel } from './collection-policy'
+import { cachedDetail } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // Natixis publishes on the BPCE group site (recrutement.bpce.fr), a React app
 // backed by a public WordPress JSON API: one search endpoint for the list,
@@ -24,6 +26,8 @@ type SearchItem = {
   contract?: string[]
   link?: { url?: string }
   localisation?: string
+  date?: string
+  timestamp?: number
   localisations?: Array<{ city?: string; region?: string; country?: string }>
 }
 
@@ -74,6 +78,7 @@ async function readListings() {
       kind,
       contract,
       url: new URL(item.link?.url ?? `/job/${item.post_id}`, SITE).toString(),
+      publishedAt: publishedDate(item.timestamp ?? item.date),
       location: clean([item.localisation, country].filter(Boolean).join(', ')),
     })
   }
@@ -101,12 +106,13 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
     location: listing.location,
     url: listing.url,
     description,
+    publishedAt: listing.publishedAt,
     ...scoring,
   }
 }
 
 export async function scrapeNatixis() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 4, readDetails)
+  const jobs = await mapWithConcurrency(listings, 4, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs(SOURCE_KEY, COMPANY, jobs)
 }

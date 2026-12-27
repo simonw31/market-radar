@@ -96,8 +96,16 @@ const OUTCOMES: Array<{ id: string; label: string; tone: string }> = [
 	},
 	{ id: "abandon", label: "Abandonnée", tone: "text-muted-foreground" },
 ];
+// Steps before sending, noted from the Mac.
+const STAGES: Record<string, string> = {
+	a_preparer: "À préparer",
+	prete: "Prête",
+	en_brouillon: "En brouillon",
+};
 const label = (outcome: string | null) =>
-	OUTCOMES.find((item) => item.id === outcome)?.label ?? "À envoyer";
+	OUTCOMES.find((item) => item.id === outcome)?.label ??
+	STAGES[outcome ?? ""] ??
+	"À envoyer";
 const tone = (outcome: string | null) =>
 	OUTCOMES.find((item) => item.id === outcome)?.tone ??
 	"border-dashed text-muted-foreground";

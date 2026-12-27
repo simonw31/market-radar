@@ -8,6 +8,7 @@ import {
 } from './scrape-ca-cib'
 import { collectionKind, permanentContractLabel } from './collection-policy'
 import { cachedDetail, fetchJson as fetchApi } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const SOURCE_KEY = 'jpmorgan'
 const COMPANY = 'J.P. Morgan'
@@ -22,6 +23,7 @@ type SearchJob = {
   JobFamily?: string | null
   JobFunction?: string | null
   ShortDescriptionStr?: string | null
+  PostedDate?: string | null
 }
 
 type DetailJob = SearchJob & {
@@ -82,6 +84,7 @@ async function readDetails(listing: SearchJob): Promise<ScrapedJob | null> {
     location: clean(detail.PrimaryLocation),
     url: `https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/${SITE_NUMBER}/job/${detail.Id}`,
     description,
+    publishedAt: publishedDate(listing.PostedDate),
     ...scoring,
   }
 }

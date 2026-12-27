@@ -1,15 +1,18 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type MutationCtx } from './_generated/server'
+import { insertReplyAlert } from './lib/alerting'
 import { loadProfile } from './lib/profiles'
+import { followUpFrom, isReply, OUTCOMES } from './lib/tracking'
 
 // Application tracking ("mon Excel de candidatures"): every application sent
 // (extension, email or by hand) with its outcome, updated by hand or by the
 // read-only inbox watcher.
 
-export const OUTCOMES = ['envoyee', 'accuse', 'test', 'entretien', 'offre', 'refus', 'abandon'] as const
 const RANK: Record<string, number> = { envoyee: 0, accuse: 1, test: 2, entretien: 3, offre: 4 }
-const DAY = 24 * 60 * 60 * 1000
+
+/** Older than this (first reading of the inbox), a reply is history, not news. */
+const REPLY_NEWS = 48 * 60 * 60 * 1000
 
 type Event = NonNullable<Doc<'applications'>['events']>[number]
 
@@ -26,7 +29,7 @@ function row(application: Doc<'applications'>, job: Doc<'jobs'> | null) {
     sentVia: application.sentVia ?? null,
     outcome: application.outcome ?? (application.sentAt ? 'envoyee' : null),
     outcomeAt: application.outcomeAt ?? application.sentAt ?? null,
-    followUpAt: application.followUpAt ?? (application.sentAt ? application.sentAt + 7 * DAY : null),
+    followUpAt: application.followUpAt ?? (application.sentAt ? followUpFrom(application.sentAt) : null),
     notes: application.notes ?? '',
     lastEvent: last ?? null,
     events,
@@ -41,7 +44,7 @@ export const list = query({
     const all = await ctx.db.query('applications').withIndex('by_updated').order('desc').take(500)
     const rows = []
     for (const application of all) {
-      if (application.status !== 'sent' && application.status !== 'validated') continue
+      if (!['sent', 'validated', 'suivi'].includes(application.status)) continue
       const job = application.jobId ? await ctx.db.get(application.jobId) : null
       rows.push(row(application, job))
     }
@@ -86,14 +89,14 @@ export const setOutcome = mutation({
 export const setNotes = mutation({
   args: { id: v.id('applications'), notes: v.string() },
   handler: async (ctx, { id, notes }) => {
-    await ctx.db.patch(id, { notes: notes.slice(0, 2000), updatedAt: Date.now() })
+    await ctx.db.patch(id, { notes: notes.slice(0, 2000), detailsAt: Date.now(), updatedAt: Date.now() })
   },
 })
 
 export const setFollowUp = mutation({
   args: { id: v.id('applications'), followUpAt: v.union(v.number(), v.null()) },
   handler: async (ctx, { id, followUpAt }) => {
-    await ctx.db.patch(id, { followUpAt: followUpAt ?? undefined, updatedAt: Date.now() })
+    await ctx.db.patch(id, { followUpAt: followUpAt ?? undefined, detailsAt: Date.now(), updatedAt: Date.now() })
   },
 })
 
@@ -106,7 +109,7 @@ export const markSent = mutation({
     if (application.sentAt) return
     const now = Date.now()
     await addEvent(ctx, id, { at: now, type: 'envoyee', source: 'manuel' }, {
-      status: 'sent', sentVia: 'manuel', sentAt: now, outcome: 'envoyee', outcomeAt: now, followUpAt: now + 7 * DAY,
+      status: 'sent', sentVia: 'manuel', sentAt: now, outcome: 'envoyee', outcomeAt: now, followUpAt: followUpFrom(now),
     })
   },
 })
@@ -153,7 +156,7 @@ export const addManual = mutation({
       sentAt,
       outcome: 'envoyee',
       outcomeAt: sentAt,
-      followUpAt: sentAt + 7 * DAY,
+      followUpAt: followUpFrom(sentAt),
       notes: args.notes?.trim() || undefined,
       events: [{ at: sentAt, type: 'envoyee', source: 'manuel' }],
       createdAt: Date.now(),
@@ -204,7 +207,7 @@ export const watchList = query({
         jobTitle: application.jobTitle,
         sourceKey: job?.sourceKey ?? null,
         portal: application.sentVia === 'portail' ? application.recipient ?? null : null,
-        recipient: application.sentVia === 'email' ? application.recipient ?? null : null,
+        recipient: application.sentVia === 'email' ? application.recipient ?? null : application.contactEmail ?? null,
         sentAt: application.sentAt ?? 0,
         outcome: application.outcome ?? 'envoyee',
       })
@@ -249,6 +252,11 @@ export const recordMail = mutation({
         }
         await addEvent(ctx, application._id, event, moves ? { outcome: args.category, outcomeAt: args.receivedAt } : {})
         applied = Boolean(moves)
+        // An acknowledgement is automatic: only what a recruiter decides rings.
+        const news = applied || args.category !== current
+        if (news && isReply(args.category) && args.category !== 'accuse' && args.receivedAt > Date.now() - REPLY_NEWS) {
+          await insertReplyAlert(ctx, { company: application.company, jobTitle: application.jobTitle, category: args.category })
+        }
       }
     }
     await ctx.db.insert('mailMatches', {

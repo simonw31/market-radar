@@ -1,0 +1,369 @@
+import { v } from 'convex/values'
+import { internal } from './_generated/api'
+import type { Doc, Id } from './_generated/dataModel'
+import { internalMutation, mutation, query, type QueryCtx } from './_generated/server'
+import { insertAlert, markAlerted } from './lib/alerting'
+import { activationText, webUrl } from './lib/alertText'
+import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
+import { loadProfile, loadProfiles } from './lib/profiles'
+import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
+import { sourceDirectory } from './lib/sources'
+import { followUpFrom, isReply, isStage, OUTCOMES, STAGES } from './lib/tracking'
+
+// What the Mac reads and writes: offers to sort, alerts, health and tracking.
+// Names, arguments and shapes are a contract shared with the extension: do not change them.
+
+const NO_COUNTS = { a_trier: 0, gardees: 0, ecartees: 0, hors_dates: 0 }
+const viewValidator = v.union(v.literal('a_trier'), v.literal('gardees'), v.literal('ecartees'), v.literal('hors_dates'))
+const decisionValidator = v.union(v.literal('nouveau'), v.literal('garde'), v.literal('ecarte'))
+
+const clamp = (value: number | undefined, fallback: number, max: number) => Math.min(max, Math.max(1, Math.floor(value ?? fallback)))
+
+// --- Offers ------------------------------------------------------------------
+
+async function trackingIdFor(ctx: QueryCtx, profileId: string, jobId: Id<'jobs'>) {
+  const applications = await ctx.db.query('applications').withIndex('by_job', (q) => q.eq('jobId', jobId)).collect()
+  return applications.find((item) => item.profileId === profileId && item.status !== 'archived')?._id ?? null
+}
+
+type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'pending' | 'alertedAt' | 'triagedAt'>
+
+function toOffer(row: OfferRow, trackingId: string | null) {
+  return {
+    jobId: row.jobId,
+    company: row.company,
+    title: row.title,
+    contractKind: row.contractKind,
+    location: row.location,
+    url: row.url,
+    channel: row.channel,
+    sourceName: row.sourceName,
+    firstSeenAt: row.firstSeenAt,
+    publishedAt: row.publishedAt ?? null,
+    priority: row.priority,
+    score: row.score,
+    matches: row.keywords,
+    fit: row.fit,
+    fitReason: row.fitReason,
+    startLabel: row.startLabel ?? null,
+    durationLabel: row.durationLabel ?? null,
+    active: row.active,
+    triage: row.triage,
+    trackingId,
+  }
+}
+
+export const feed = query({
+  args: { profileId: v.string(), view: viewValidator, limit: v.optional(v.number()) },
+  handler: async (ctx, { profileId, view, limit }) => {
+    const state = await pipelineState(ctx, profileId)
+    const rows = await ctx.db
+      .query('matches')
+      .withIndex('by_view', (q) => q.eq('profileId', profileId).eq('view', view))
+      .order('desc')
+      .take(clamp(limit, 50, 200))
+    return {
+      now: Date.now(),
+      counts: state?.counts ?? NO_COUNTS,
+      items: await Promise.all(rows.map(async (row) => toOffer(row, await trackingIdFor(ctx, profileId, row.jobId)))),
+    }
+  },
+})
+
+export const offer = query({
+  args: { profileId: v.string(), jobId: v.string() },
+  handler: async (ctx, args) => {
+    const jobId = ctx.db.normalizeId('jobs', args.jobId)
+    const job = jobId ? await ctx.db.get(jobId) : null
+    if (!job) return null
+    const row = await ctx.db
+      .query('matches')
+      .withIndex('by_profile_job', (q) => q.eq('profileId', args.profileId).eq('jobId', job._id))
+      .unique()
+    const description = (await descriptionOf(ctx, job._id)) || (job.description ?? '')
+    const values =
+      row ??
+      ({
+        ...describeOffer({ ...job, terms: job.terms ?? termsOf(job, description) }, await loadProfile(ctx, args.profileId)),
+        profileId: args.profileId,
+        triage: 'nouveau',
+      } satisfies OfferRow)
+    return { ...toOffer(values, await trackingIdFor(ctx, args.profileId, job._id)), description }
+  },
+})
+
+export const triage = mutation({
+  args: { profileId: v.string(), jobId: v.string(), decision: decisionValidator },
+  handler: async (ctx, args) => {
+    const jobId = ctx.db.normalizeId('jobs', args.jobId)
+    const job = jobId ? await ctx.db.get(jobId) : null
+    if (!job) throw new Error('Offre introuvable')
+    const sorter = await createSorter(ctx, args.profileId)
+    if (!sorter.active) throw new Error('Ce profil n’a pas de disponibilités réglées')
+    await sorter.sort(job, { decision: args.decision })
+    await sorter.flush()
+    return null
+  },
+})
+
+const PAGE = 100
+
+/** Sorts the whole active catalogue again, page by page. Never alerts, except one summary the first time. */
+export const rebuild = internalMutation({
+  args: { profileId: v.string(), rebuildId: v.number(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => {
+    const state = await pipelineState(ctx, args.profileId)
+    // Criteria changed again meanwhile: the newer rebuild does the work.
+    if (state?.rebuildId !== args.rebuildId) return null
+    const page = await ctx.db
+      .query('jobs')
+      .withIndex('by_active_score', (q) => q.eq('active', true))
+      .paginate({ numItems: PAGE, cursor: args.cursor })
+    const sorter = await createSorter(ctx, args.profileId)
+    for (const job of page.page) {
+      const terms = termsOf(job, (await descriptionOf(ctx, job._id)) || (job.description ?? ''))
+      if (JSON.stringify(terms) !== JSON.stringify(job.terms)) await ctx.db.patch(job._id, { terms })
+      await sorter.sort({ ...job, terms }, { quiet: true })
+    }
+    await sorter.flush()
+    if (!page.isDone) {
+      // Small steps with a pause: the server is busy and has a write budget.
+      await ctx.scheduler.runAfter(200, internal.pipeline.rebuild, { ...args, cursor: page.continueCursor })
+      return null
+    }
+    if (state.activatedAt) return null
+    const now = Date.now()
+    await ctx.db.patch(state._id, { activatedAt: now })
+    const { counts } = (await ctx.db.get(state._id)) ?? state
+    if (!counts.a_trier) return null
+    const top = await ctx.db
+      .query('matches')
+      .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier').gte('rank', 1e13))
+      .order('desc')
+      .take(300)
+    await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })
+    await markAlerted(ctx, top.filter((row) => !row.alertedAt))
+    return null
+  },
+})
+
+// --- Alerts and health -------------------------------------------------------
+
+export const alerts = query({
+  args: { after: v.number(), limit: v.optional(v.number()) },
+  handler: async (ctx, { after, limit }) => {
+    const now = Date.now()
+    // An alert dated later is waiting for the morning.
+    if (after >= now) return []
+    const rows = await ctx.db
+      .query('alerts')
+      .withIndex('by_at', (q) => q.gt('at', after).lte('at', now))
+      .take(clamp(limit, 50, 200))
+    return rows.map((row) => ({
+      id: row._id,
+      at: row.at,
+      kind: row.kind,
+      title: row.title,
+      body: row.body,
+      jobIds: row.jobIds,
+      url: row.url ?? null,
+    }))
+  },
+})
+
+export const health = query({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now()
+    const states = new Map((await ctx.db.query('sourceStates').collect()).map((state) => [state.key, state]))
+    const sources = await Promise.all(
+      sourceDirectory.map(async (source) => {
+        const state = states.get(source.key) ?? null
+        const lastSuccessAt = state?.lastSuccessAt ?? (await lastSuccessfulRun(ctx, source.key))?.finishedAt ?? null
+        const status = source.unavailable && !isDeclared(state, now) ? 'bloquee' : sourceStatus(state, now)
+        return {
+          key: source.key,
+          name: source.name,
+          status,
+          lastSuccessAt,
+          until: status === 'suspendue' ? (state?.until ?? null) : null,
+          message: (status === 'ok' ? null : (state?.note ?? state?.error ?? source.unavailable)) ?? null,
+        }
+      }),
+    )
+    const dates = sources.flatMap((source) => source.lastSuccessAt ?? [])
+    return { lastCollectionAt: dates.length ? Math.max(...dates) : null, sources }
+  },
+})
+
+// --- Tracking ----------------------------------------------------------------
+
+type Application = Doc<'applications'>
+
+const NATIVE_STAGE: Record<string, string> = { validated: 'prete', ready: 'prete', sending: 'prete', 'sending-busy': 'prete' }
+
+function trackingStatus(application: Application) {
+  if (application.outcome) return application.outcome
+  if (application.sentAt) return 'envoyee'
+  return application.stage ?? NATIVE_STAGE[application.status] ?? 'a_preparer'
+}
+
+/** When the current status was decided, whoever decided it. */
+const statusDate = (application: Application) => Math.max(application.statusAt ?? 0, application.outcomeAt ?? application.sentAt ?? 0)
+
+/** The inbox showed an answer: the person's click may add to it, not erase it. */
+const repliedByMail = (application: Application) =>
+  isReply(application.outcome ?? '') && (application.events ?? []).some((event) => event.source === 'email' && isReply(event.type))
+
+export const trackingList = query({
+  args: { profileId: v.string() },
+  handler: async (ctx, { profileId }) => {
+    const applications = await ctx.db
+      .query('applications')
+      .withIndex('by_profile_updated', (q) => q.eq('profileId', profileId))
+      .order('desc')
+      .take(500)
+    return await Promise.all(
+      applications
+        .filter((application) => application.status !== 'archived')
+        .map(async (application) => ({
+          id: application._id,
+          clientId: application.clientId ?? null,
+          type: application.kind ?? 'offre',
+          company: application.company,
+          jobTitle: application.jobTitle,
+          url: application.manualUrl ?? (application.jobId ? (await ctx.db.get(application.jobId))?.url : null) ?? null,
+          contactName: application.contactName ?? null,
+          contactUrl: application.contactUrl ?? null,
+          contactEmail: application.contactEmail ?? (application.sentVia === 'email' ? application.recipient : null) ?? null,
+          status: trackingStatus(application),
+          sentAt: application.sentAt ?? null,
+          followUpAt: application.followUpAt ?? (application.sentAt ? followUpFrom(application.sentAt) : null),
+          notes: application.notes ?? null,
+          jobId: application.jobId ?? null,
+          updatedAt: application.updatedAt,
+          events: (application.events ?? []).map(({ at, type, source, subject }) => ({ at, type, source, ...(subject ? { subject } : {}) })),
+        })),
+    )
+  },
+})
+
+const typeValidator = v.union(v.literal('offre'), v.literal('spontanee'), v.literal('linkedin'))
+const statusValidator = v.union(...[...STAGES, ...OUTCOMES].map((status) => v.literal(status)))
+
+const text = (value: string | undefined, max: number) => value?.trim().slice(0, max)
+
+/** Address typed by the person: anything but a web link is dropped, it will be shown as a link. */
+const link = (value: string | undefined) => webUrl(text(value, 2000))
+
+export const recordTracking = mutation({
+  args: {
+    clientId: v.string(),
+    profileId: v.string(),
+    type: typeValidator,
+    company: v.string(),
+    jobTitle: v.string(),
+    status: statusValidator,
+    at: v.number(),
+    url: v.optional(v.string()),
+    jobId: v.optional(v.string()),
+    contactName: v.optional(v.string()),
+    contactUrl: v.optional(v.string()),
+    contactEmail: v.optional(v.string()),
+    sentAt: v.optional(v.number()),
+    followUpAt: v.optional(v.number()),
+    notes: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const clientId = args.clientId.trim()
+    if (!clientId || clientId.length > 200) throw new Error('Identifiant de suivi manquant')
+    if (!args.company.trim()) throw new Error('Entreprise obligatoire')
+    const profile = (await loadProfiles(ctx)).find((item) => item.id === args.profileId)
+    if (!profile) throw new Error('Profil introuvable')
+    // A Mac whose clock runs ahead must not block later updates.
+    const at = Math.min(args.at, now)
+    const jobId = (args.jobId && ctx.db.normalizeId('jobs', args.jobId)) || undefined
+
+    let existing = await ctx.db.query('applications').withIndex('by_client', (q) => q.eq('clientId', clientId)).first()
+    if (!existing && jobId) {
+      // Already prepared or noted for the same offer: one line, not two.
+      const same = await ctx.db.query('applications').withIndex('by_job', (q) => q.eq('jobId', jobId)).collect()
+      existing = same.find((item) => item.profileId === profile.id && item.status !== 'archived') ?? null
+    }
+    if (!existing) {
+      const id = await ctx.db.insert('applications', {
+        clientId,
+        profileId: profile.id,
+        candidateEmail: profile.ownerEmail || profile.emails[0] || '',
+        company: args.company.trim().slice(0, 200),
+        jobTitle: args.jobTitle.trim().slice(0, 300),
+        status: 'suivi',
+        createdAt: now,
+        updatedAt: now,
+      })
+      existing = await ctx.db.get(id)
+    }
+    if (!existing) throw new Error('Candidature introuvable')
+
+    const patch: Partial<Application> = {}
+    if (!existing.clientId) patch.clientId = clientId
+    if (jobId && !existing.jobId) patch.jobId = jobId
+
+    if (at >= (existing.detailsAt ?? 0)) {
+      Object.assign(patch, {
+        kind: args.type,
+        company: args.company.trim().slice(0, 200),
+        jobTitle: args.jobTitle.trim().slice(0, 300) || existing.jobTitle,
+        detailsAt: at,
+      })
+      if (args.url !== undefined) patch.manualUrl = link(args.url)
+      if (args.contactName !== undefined) patch.contactName = text(args.contactName, 200)
+      if (args.contactUrl !== undefined) patch.contactUrl = link(args.contactUrl)
+      if (args.contactEmail !== undefined) patch.contactEmail = text(args.contactEmail, 200)?.toLowerCase()
+      if (args.notes !== undefined) patch.notes = args.notes.slice(0, 2000)
+      if (args.followUpAt !== undefined) patch.followUpAt = args.followUpAt
+    }
+
+    // The date of sending is a fact: it is kept even when the status has moved on since.
+    const wasSent = !isStage(args.status) && (args.status !== 'abandon' || args.sentAt !== undefined)
+    if (wasSent && !existing.sentAt) {
+      const sentAt = Math.min(args.sentAt ?? at, now)
+      Object.assign(patch, {
+        sentAt,
+        sentVia: args.type === 'linkedin' ? 'linkedin' : 'manuel',
+        status: 'sent',
+        followUpAt: patch.followUpAt ?? existing.followUpAt ?? followUpFrom(sentAt),
+      })
+      if (!existing.outcome) Object.assign(patch, { outcome: 'envoyee', outcomeAt: sentAt })
+    } else if (wasSent && args.sentAt !== undefined && patch.detailsAt !== undefined && existing.sentVia !== 'email' && existing.sentVia !== 'portail') {
+      patch.sentAt = Math.min(args.sentAt, now)
+    }
+
+    const current = trackingStatus(existing)
+    const lowersReply = repliedByMail(existing) && !isReply(args.status) && args.status !== 'abandon'
+    if (at >= statusDate(existing) && !lowersReply) {
+      patch.statusAt = at
+      if (isStage(args.status)) {
+        patch.stage = args.status
+        // "C'est envoyé" clicked by mistake, then corrected.
+        if (existing.sentAt || existing.outcome) {
+          const native = existing.cvFile && existing.letterFile
+          Object.assign(patch, {
+            status: native ? 'validated' : 'suivi',
+            sentAt: undefined, sentVia: undefined, outcome: undefined, outcomeAt: undefined,
+            followUpAt: args.followUpAt,
+          })
+        }
+      } else Object.assign(patch, { outcome: args.status, outcomeAt: at })
+      if (current !== args.status || !existing.events?.length) {
+        patch.events = [...(existing.events ?? []), { at, type: args.status, source: 'extension' }].sort((a, b) => a.at - b.at).slice(-50)
+      }
+    }
+
+    const changed = (Object.keys(patch) as Array<keyof Application>).some((key) => JSON.stringify(patch[key]) !== JSON.stringify(existing[key]))
+    if (changed) await ctx.db.patch(existing._id, { ...patch, updatedAt: now })
+    return existing._id
+  },
+})
+

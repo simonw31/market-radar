@@ -16,6 +16,7 @@ import {
 } from './collection-policy'
 import { careerSiteCollectors } from './scrape-career-sites'
 import { cachedDetail, fetchJson, SourceError } from './scrape-http'
+import { publishedDate } from './published-at'
 
 // Since 16/11/2026 Workday puts a bot challenge in front of most of these sites (HTTP 429 with
 // 'cf-mitigated: challenge'). Sources that also publish on their own career site are read there
@@ -298,6 +299,7 @@ async function readDetails(
       id?: string
       title?: string
       jobDescription?: string
+      startDate?: string
       location?: string
       additionalLocations?: string
       timeType?: string
@@ -342,6 +344,7 @@ async function readDetails(
     location: clean(detail.location || listing.locationsText || 'France'),
     url: `${config.publicUrl}${listing.externalPath}`,
     description,
+    publishedAt: publishedDate(detail.startDate),
     ...scoreJob(title, service, businessArea, description),
   }
 }

@@ -8,6 +8,8 @@ import {
   type ScrapedJob,
 } from './scrape-ca-cib'
 import { permanentTitleMatch } from './collection-policy'
+import { cachedDetail } from './scrape-http'
+import { publishedDate } from './published-at'
 
 const SOURCE_KEY = 'societe-generale'
 const COMPANY = 'Société Générale'
@@ -84,12 +86,13 @@ async function readDetails(listing: Listing): Promise<ScrapedJob> {
     location: listing.location,
     url: listing.url,
     description,
+    publishedAt: publishedDate(posting.datePosted),
     ...scoring,
   }
 }
 
 export async function scrapeSocieteGenerale() {
   const listings = await readListings()
-  const jobs = await mapWithConcurrency(listings, 5, readDetails)
+  const jobs = await mapWithConcurrency(listings, 5, (listing) => cachedDetail(JSON.stringify(listing), () => readDetails(listing)))
   await persistJobs(SOURCE_KEY, COMPANY, jobs)
 }

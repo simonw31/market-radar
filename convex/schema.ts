@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 import { formDefaultsValidator, letterBlockValidator, letterSettingsValidator, letterValidator, selectionValidator } from './lib/application'
 import { cvValidator } from './lib/cv'
+import { availabilityValidator, termsValidator } from './lib/validators'
 
 export default defineSchema({
   jobs: defineTable({
@@ -30,8 +31,15 @@ export default defineSchema({
     firstSeenAt: v.number(),
     lastSeenAt: v.number(),
     updatedAt: v.number(),
+    // Real publication date, when the site gives one.
+    publishedAt: v.optional(v.number()),
+    // Start window and duration read in the description at ingestion.
+    terms: v.optional(termsValidator),
+    // Absent = career site. "linkedin" or "mail": read in a job alert email.
+    channel: v.optional(v.string()),
   })
     .index('by_source_external', ['sourceKey', 'externalId'])
+    .index('by_source_active', ['sourceKey', 'active'])
     .index('by_active_score', ['active', 'totalScore'])
     .index('by_last_seen', ['lastSeenAt']),
   jobDetails: defineTable({
@@ -78,6 +86,8 @@ export default defineSchema({
           companyFilterMode: v.optional(v.string()),
           companies: v.optional(v.array(v.string())),
           weights: v.object({ tech: v.number(), market: v.number(), fit: v.number() }),
+          // Periods the person is free for. Setting them turns the pipeline and its alerts on.
+          availabilities: v.optional(v.array(availabilityValidator)),
           lastScheduleKey: v.optional(v.string()),
           lastReportAt: v.optional(v.number()),
         }),
@@ -159,12 +169,128 @@ export default defineSchema({
         }),
       ),
     ),
+    // Tracking shared with the Mac (convex/pipeline.ts).
+    clientId: v.optional(v.string()),
+    // offre (default) | spontanee | linkedin
+    kind: v.optional(v.string()),
+    // Before sending: a_preparer | prete | en_brouillon
+    stage: v.optional(v.string()),
+    contactName: v.optional(v.string()),
+    contactUrl: v.optional(v.string()),
+    contactEmail: v.optional(v.string()),
+    // When the status / the other fields were last decided, to refuse older values.
+    statusAt: v.optional(v.number()),
+    detailsAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_status', ['status'])
     .index('by_job', ['jobId'])
+    .index('by_client', ['clientId'])
+    .index('by_profile_updated', ['profileId', 'updatedAt'])
     .index('by_updated', ['updatedAt']),
+  // One relevant offer for one profile, sorted at write time: the feed only reads these small rows.
+  matches: defineTable({
+    profileId: v.string(),
+    jobId: v.id('jobs'),
+    sourceKey: v.string(),
+    company: v.string(),
+    title: v.string(),
+    contractKind: v.string(),
+    location: v.string(),
+    url: v.string(),
+    channel: v.string(),
+    sourceName: v.string(),
+    firstSeenAt: v.number(),
+    publishedAt: v.optional(v.number()),
+    active: v.boolean(),
+    relevant: v.boolean(),
+    priority: v.string(),
+    score: v.number(),
+    keywords: v.array(v.string()),
+    fit: v.string(),
+    fitReason: v.string(),
+    startLabel: v.optional(v.string()),
+    durationLabel: v.optional(v.string()),
+    // nouveau | garde | ecarte
+    triage: v.string(),
+    triagedAt: v.optional(v.number()),
+    // a_trier | gardees | ecartees | hors_dates | aucune
+    view: v.string(),
+    // P1 first, then the most recent.
+    rank: v.number(),
+    // Waiting for an alert: collecte (run not finished) | groupe | resume
+    pending: v.optional(v.string()),
+    // Set once: an offer never triggers two alerts.
+    alertedAt: v.optional(v.number()),
+  })
+    .index('by_profile_job', ['profileId', 'jobId'])
+    .index('by_job', ['jobId'])
+    .index('by_view', ['profileId', 'view', 'rank'])
+    .index('by_pending', ['pending', 'sourceKey']),
+  // Counters and activation of the pipeline, per profile.
+  pipelineStates: defineTable({
+    profileId: v.string(),
+    counts: v.object({ a_trier: v.number(), gardees: v.number(), ecartees: v.number(), hors_dates: v.number() }),
+    // Fingerprint of the criteria the rows were computed with.
+    criteria: v.string(),
+    // First full sort finished: alerts start from there.
+    activatedAt: v.optional(v.number()),
+    rebuildId: v.optional(v.number()),
+  }).index('by_profile', ['profileId']),
+  // Health and pace of each source.
+  sourceStates: defineTable({
+    key: v.string(),
+    lastAttemptAt: v.optional(v.number()),
+    lastSuccessAt: v.optional(v.number()),
+    nextAttemptAt: v.optional(v.number()),
+    // Offers returned by the last successful run, and the last run that returned some.
+    lastCount: v.optional(v.number()),
+    usualCount: v.optional(v.number()),
+    failingSince: v.optional(v.number()),
+    zeroSince: v.optional(v.number()),
+    errors: v.optional(v.number()),
+    error: v.optional(v.string()),
+    // Known problem: suspendue (until a date) | bloquee
+    declared: v.optional(v.string()),
+    until: v.optional(v.number()),
+    note: v.optional(v.string()),
+    // Back after a long silence: its offers wait for one summary.
+    summaryAt: v.optional(v.number()),
+  })
+    .index('by_key', ['key'])
+    .index('by_summary', ['summaryAt']),
+  alerts: defineTable({
+    at: v.number(),
+    // offre | groupe | resume | sante | reponse
+    kind: v.string(),
+    title: v.string(),
+    body: v.string(),
+    jobIds: v.array(v.id('jobs')),
+    url: v.optional(v.string()),
+    // What goes through ntfy, a third party: never anything personal.
+    phone: v.object({
+      title: v.string(),
+      body: v.string(),
+      url: v.optional(v.string()),
+      urgent: v.boolean(),
+      links: v.array(v.object({ label: v.string(), url: v.string() })),
+    }),
+    // a_envoyer | envoyee | sans_telephone | abandonnee
+    push: v.string(),
+    pushAt: v.number(),
+    attempts: v.number(),
+    replies: v.optional(v.number()),
+  })
+    .index('by_at', ['at'])
+    .index('by_kind_at', ['kind', 'at'])
+    .index('by_push', ['push', 'pushAt']),
+  // Last hourly digest and last health alert.
+  alertState: defineTable({
+    key: v.string(),
+    lastDigestAt: v.optional(v.number()),
+    lastHealthDay: v.optional(v.string()),
+  }).index('by_key', ['key']),
   // Inbox watcher state (read-only IMAP) and the emails it linked.
   mailState: defineTable({
     key: v.string(),
