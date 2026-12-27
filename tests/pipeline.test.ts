@@ -172,7 +172,7 @@ describe('alertes', () => {
     await activate()
     const settings = () => db.query(api.pipeline.alertSettings, { profileId: PROFILE })
     const save = (values: object) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, ...values })
-    assert.deepEqual(await settings(), { minScore: 75, outOfDatesEnabled: true, outOfDatesMinScore: 85, quietStart: '22:00', quietEnd: '07:00', phoneEnabled: true, phoneConfigured: false })
+    assert.deepEqual(await settings(), { minScore: 75, outOfDatesEnabled: true, outOfDatesMinScore: 85, quietStart: '22:00', quietEnd: '07:00', phoneEnabled: true, reviewEnabled: true, phoneConfigured: false })
     await tick(true)
     assert.equal((await settings()).phoneConfigured, true)
     for (const wrong of [{ minScore: 101 }, { outOfDatesMinScore: -1 }, { quietStart: '7:00' }, { quietEnd: '24:00' }]) await assert.rejects(save(wrong), /attendu/)

@@ -39,6 +39,10 @@ const defaults = {
   recipient: '',
 }
 
+function checkWeights({ tech, market, fit }: { tech: number; market: number; fit: number }, name: string) {
+  if ([tech, market, fit].some((weight) => !(weight >= 0 && weight <= 100)) || tech + market + fit === 0) throw new Error(`Pondérations invalides pour ${name}`)
+}
+
 function cleanList(values: string[] | undefined) {
   const seen = new Set<string>()
   return (values ?? [])
@@ -80,10 +84,7 @@ export const saveProfiles = mutation({
       if (!['all', 'support'].includes(profile.marketFocus ?? 'all')) throw new Error('Cible marchés invalide')
       if (!['include', 'downrank', 'exclude'].includes(profile.techRoles ?? 'include')) throw new Error('Réglage des postes techniques invalide')
       if (profile.contractTypes.some((contract) => !(CONTRACT_TYPES as readonly string[]).includes(contract))) throw new Error('Type de contrat inconnu')
-      const { weights } = profile
-      if ([weights.tech, weights.market, weights.fit].some((weight) => weight < 0 || weight > 100) || weights.tech + weights.market + weights.fit === 0) {
-        throw new Error(`Pondérations invalides pour ${profile.name}`)
-      }
+      checkWeights(profile.weights, profile.name)
       if ((profile.maxExperienceYears ?? 0) < 0 || (profile.maxExperienceYears ?? 0) > 30) throw new Error('Tolérance d’expérience invalide')
       checkAvailabilities(profile.availabilities)
       if (profile.hour < 0 || profile.hour > 23 || profile.weekday < 0 || profile.weekday > 6) throw new Error('Horaire invalide')
@@ -135,6 +136,31 @@ export const setAvailabilities = internalMutation({
     const settings = await ctx.db.query('radarSettings').withIndex('by_key', (q) => q.eq('key', KEY)).unique()
     if (!settings?.profiles?.some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
     const profiles = settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, availabilities, zones: zones ? cleanList(zones) : profile.zones } : profile))
+    await ctx.db.patch(settings._id, { profiles, updatedAt: Date.now() })
+    await syncPipeline(ctx, profiles.map(normalizeProfile))
+    return null
+  },
+})
+
+/**
+ * What a profile looks for, without sending the other profiles back:
+ *   npx convex run settings:setCriteria '{"profileId":"…","weights":{"tech":40,"market":40,"fit":20}}'
+ * What is not given is kept. Offers are sorted again in the background, without any alert.
+ */
+export const setCriteria = internalMutation({
+  args: {
+    profileId: v.string(),
+    weights: v.optional(v.object({ tech: v.number(), market: v.number(), fit: v.number() })),
+    targetKeywords: v.optional(v.array(v.string())),
+    excludedKeywords: v.optional(v.array(v.string())),
+    techRoles: v.optional(v.union(v.literal('include'), v.literal('downrank'), v.literal('exclude'))),
+  },
+  handler: async (ctx, { profileId, ...given }) => {
+    if (given.weights) checkWeights(given.weights, profileId)
+    const settings = await ctx.db.query('radarSettings').withIndex('by_key', (q) => q.eq('key', KEY)).unique()
+    if (!settings?.profiles?.some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
+    const changes = Object.fromEntries(Object.entries(given).flatMap(([key, value]) => (value === undefined ? [] : [[key, Array.isArray(value) ? cleanList(value) : value]])))
+    const profiles = settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, ...changes } : profile))
     await ctx.db.patch(settings._id, { profiles, updatedAt: Date.now() })
     await syncPipeline(ctx, profiles.map(normalizeProfile))
     return null

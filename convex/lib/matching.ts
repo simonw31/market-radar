@@ -3,8 +3,9 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { alertSettings, deservesAlert, fromMail, type AlertSettings } from './alertSettings'
 import { loadProfiles, type RadarProfile } from './profiles'
+import { reviewRank, textHash, type Review } from './reviews'
 import { classifyFit, readTerms, type Availability } from './schedule'
-import { compileProfile, contractKind, normalize, CONTRACT_TYPES } from './scoring'
+import { compileProfile, contractKind, normalize, priorityOf, CONTRACT_TYPES, RELEVANT_SCORE } from './scoring'
 import { displayCompany, preferredSources, sourceLabel, sourceNames } from './sources'
 import { inPreferredZone } from './zones'
 
@@ -33,8 +34,12 @@ export function checkAvailabilities(availabilities: Availability[] | undefined) 
   }
 }
 
+/** To raise when the rows change shape: every offer is then sorted again after the update. */
+const SORT_VERSION = 2
+
 const criteriaOf = (profile: RadarProfile) =>
   JSON.stringify([
+    SORT_VERSION,
     profile.contractTypes, profile.targetKeywords, profile.excludedKeywords, profile.techRoles, profile.marketFocus,
     profile.maxExperienceYears, profile.companyFilterMode, profile.companies, profile.weights, profile.availabilities, profile.zones,
   ])
@@ -86,6 +91,16 @@ export function offeredContracts(contractType: string, title: string): string[] 
 export const termsOf = (job: { title: string; publishedAt?: number; firstSeenAt: number }, description: string) =>
   readTerms(job.title, description, job.publishedAt ?? job.firstSeenAt)
 
+/** What is read in the text of an offer. Returns only what changed. */
+export function readText(job: Doc<'jobs'>, description: string) {
+  const terms = termsOf(job, description)
+  const contentHash = textHash(job.title, description)
+  return {
+    ...(JSON.stringify(terms) === JSON.stringify(job.terms) ? {} : { terms }),
+    ...(contentHash === job.contentHash ? {} : { contentHash }),
+  }
+}
+
 /** Every P1 ranks above this, every other offer below. */
 const P1_RANK = 8e13
 
@@ -98,11 +113,21 @@ function viewOf(row: Pick<Row, 'triage' | 'active' | 'relevant' | 'fit'>) {
   return row.fit === 'ne_colle_pas' ? 'hors_dates' : 'a_trier'
 }
 
-export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled = compileProfile(profile, sourceNames)) {
-  const { score, priority, relevant, matches } = compiled.score(job)
+const availabilitiesKey = (profile: RadarProfile) => JSON.stringify(profile.availabilities ?? [])
+
+export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled = compileProfile(profile, sourceNames), review?: Review) {
+  const rules = compiled.score(job)
+  // An older opinion is worth more than none until the changed text is read again, but not its dates.
+  const score = review?.score ?? rules.score
+  const priority = priorityOf(score)
+  // An email gives no description: without a review the score stays low, so the title alone decides.
+  const relevant = review ? score >= RELEVANT_SCORE : rules.relevant || (Boolean(job.channel) && job.relevant)
   const contracts = offeredContracts(job.contractType, job.title)
   const terms = job.terms ?? {}
-  const { fit, reason } = classifyFit(terms, contracts, profile.availabilities ?? [])
+  const quoted = review?.datesFit && review.datesQuote && review.hash === job.contentHash && review.availabilities === availabilitiesKey(profile)
+  const { fit, reason } = quoted
+    ? { fit: review.datesFit ?? '', reason: review.datesQuote ?? '' }
+    : classifyFit(terms, contracts, profile.availabilities ?? [])
   const nearby = inPreferredZone(job.location, profile.zones) !== false
   return {
     profileId: profile.id,
@@ -118,11 +143,13 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     firstSeenAt: job.firstSeenAt,
     publishedAt: job.publishedAt,
     active: job.active,
-    // An email gives no description: the score stays low, so the title alone decides.
-    relevant: (relevant || (Boolean(job.channel) && job.relevant)) && compiled.eligible(job),
+    relevant: relevant && compiled.eligible(job),
     priority,
     score,
-    keywords: matches,
+    ruleScore: rules.score,
+    review,
+    hash: job.contentHash,
+    keywords: rules.matches,
     fit,
     fitReason: reason,
     startLabel: terms.start?.label ?? (terms.asap ? 'dès que possible' : undefined),
@@ -141,12 +168,17 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
 export async function createSorter(ctx: MutationCtx, only?: string) {
   const profiles = (await loadProfiles(ctx))
     .filter((profile) => usesPipeline(profile) && (!only || profile.id === only))
-    .map((profile) => ({ profile, settings: null as AlertSettings | null, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS } }))
+    .map((profile) => ({ profile, settings: null as AlertSettings | null, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS }, toReview: 0 }))
   for (const item of profiles) item.settings = await alertSettings(ctx, item.profile.id)
   const states = new Map<string, Doc<'pipelineStates'> | null>()
   const stateFor = async (profileId: string) => {
     if (!states.has(profileId)) states.set(profileId, await pipelineState(ctx, profileId))
     return states.get(profileId) ?? null
+  }
+  /** Offers known before the alerts were turned on, or before a sort in progress began, are not news. */
+  const isNews = async (job: Doc<'jobs'>, profileId: string) => {
+    const state = await stateFor(profileId)
+    return Boolean(state?.activatedAt) && !(state?.rebuildStepAt && job.firstSeenAt < (state.rebuildId ?? 0))
   }
 
   return {
@@ -154,26 +186,40 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
     /**
      * `quiet`: sorted again because the criteria changed, not because the offer is new.
      * `decision`: the person kept or dismissed it.
+     * `review`: Claude just read it.
      */
-    async sort(job: Doc<'jobs'>, options: { quiet?: boolean; decision?: string } = {}) {
+    async sort(job: Doc<'jobs'>, options: { quiet?: boolean; decision?: string; review?: Omit<Review, 'availabilities'> } = {}) {
       const now = Date.now()
-      for (const { profile, settings, compiled, deltas } of profiles) {
+      for (const item of profiles) {
+        const { profile, settings, compiled, deltas } = item
         const existing = await ctx.db
           .query('matches')
           .withIndex('by_profile_job', (q) => q.eq('profileId', profile.id).eq('jobId', job._id))
           .unique()
-        const offer = describeOffer(job, profile, compiled)
-        if (!existing && !options.decision && (!offer.relevant || !job.active)) continue
+        // The company's site takes over from an email: with its description, it is judged again from scratch.
+        const onSite = existing !== null && existing.channel !== 'site' && !job.channel
+        const review = options.review ? { ...options.review, availabilities: availabilitiesKey(profile) } : onSite ? undefined : existing?.review
+        const offer = describeOffer(job, profile, compiled, review)
         const triage = options.decision ?? existing?.triage ?? 'nouveau'
+        const rankOf = (pending: string | undefined) =>
+          settings && compiled.eligible(job) ? reviewRank({ ...offer, triage, pending }, settings) : undefined
+        if (!existing && !options.decision && !job.active) continue
+        if (!existing && !options.decision && !offer.relevant && rankOf(undefined) === undefined) continue
+        const known = !existing
+          ? options.quiet || !(await isNews(job, profile.id)) || undefined
+          : onSite
+            ? undefined
+            : // A row without the score of the rules was there before reviews existed.
+              existing.known || (existing.ruleScore === undefined && !existing.pending) || undefined
         const view = viewOf({ ...offer, triage })
         let { pending, alertedAt } = existing ?? {}
         const wanted = (view === 'a_trier' || view === 'hors_dates') && settings !== null && deservesAlert(offer, settings)
         if (!wanted) pending = undefined
         else if (!alertedAt && !pending) {
+          if (options.review && !known) pending = 'avis'
           // Known from an email: silent, and not marked, so that the company's site can still announce it.
-          if (fromMail(offer) && (existing || options.quiet) && !options.decision) pending = undefined
-          // Offers known before the alerts were turned on are not news.
-          else if (options.quiet || options.decision || !(await stateFor(profile.id))?.activatedAt) alertedAt = now
+          else if (fromMail(offer) && (existing || options.quiet) && !options.decision) pending = undefined
+          else if (options.quiet || options.decision || options.review || !(await isNews(job, profile.id))) alertedAt = now
           else pending = 'collecte'
         }
         const row: Row = {
@@ -181,9 +227,13 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
           triage,
           triagedAt: options.decision ? now : existing?.triagedAt,
           view,
+          known,
           pending,
+          waitUntil: pending === 'avis' ? existing?.waitUntil : undefined,
+          reviewRank: rankOf(pending),
           alertedAt,
         }
+        item.toReview += Number(row.reviewRank !== undefined) - Number(existing?.reviewRank !== undefined)
         if (existing) {
           const changed = (Object.keys(row) as Array<keyof Row>).some((key) => JSON.stringify(row[key]) !== JSON.stringify(existing[key]))
           if (changed) await ctx.db.patch(existing._id, row)
@@ -196,14 +246,17 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
     },
     /** Counters move in the same transaction as the rows, so they never drift. */
     async flush() {
-      for (const { profile, deltas } of profiles) {
-        if (VIEWS.every((view) => deltas[view] === 0)) continue
+      for (const item of profiles) {
+        const { profile, deltas } = item
+        if (!item.toReview && VIEWS.every((view) => deltas[view] === 0)) continue
         const state = await stateFor(profile.id)
         if (!state) continue
         const counts = { ...state.counts }
         for (const view of VIEWS) counts[view] += deltas[view]
-        await ctx.db.patch(state._id, { counts })
-        states.set(profile.id, { ...state, counts })
+        const toReview = Math.max(0, (state.toReview ?? 0) + item.toReview)
+        await ctx.db.patch(state._id, { counts, toReview })
+        states.set(profile.id, { ...state, counts, toReview })
+        item.toReview = 0
         for (const view of VIEWS) deltas[view] = 0
       }
     },

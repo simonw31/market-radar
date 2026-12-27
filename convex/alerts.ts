@@ -1,18 +1,21 @@
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { mutation, type MutationCtx } from './_generated/server'
-import { alertOffers, insertAlert, markAlerted, uniqueOffers } from './lib/alerting'
+import { alertOffers, insertAlert, markAlerted, ring, uniqueOffers } from './lib/alerting'
 import { healthText, returnText } from './lib/alertText'
 import { quietOf, sharedSettings } from './lib/alertSettings'
 import { isQuiet, parisTime } from './lib/clock'
-import { resumeRebuilds } from './lib/matching'
+import { resumeRebuilds, syncPipeline } from './lib/matching'
 import { addLink } from './lib/phoneLinks'
+import { loadProfiles } from './lib/profiles'
 import { silentSources } from './lib/sourceHealth'
 import { sourceLabel } from './lib/sources'
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
 const HEALTH_HOUR = 8
+/** The next tick may be a little late. */
+const NEXT_TICK = 75 * 1000
 /** Past this age, a notification that never got through is no longer news. */
 const PUSH_GIVE_UP = 12 * HOUR
 
@@ -50,7 +53,11 @@ export const tick = mutation({
   args: { phone: v.boolean() },
   handler: async (ctx, { phone }) => {
     const now = Date.now()
+    // Does nothing, except after an update that sorts offers in another way.
+    await syncPipeline(ctx, await loadProfiles(ctx))
     await resumeRebuilds(ctx, now)
+    // No opinion in time: the rules decide. The next tick would be too late.
+    await ring(ctx, (await waiting(ctx, 'avis')).filter((row) => (row.waitUntil ?? 0) - now <= NEXT_TICK))
     const settings = await sharedSettings(ctx)
     const state = await ctx.db.query('alertState').withIndex('by_key', (q) => q.eq('key', 'alerts')).unique()
     const changes: { lastDigestAt?: number; lastHealthDay?: string; phoneConfigured?: boolean } = {}

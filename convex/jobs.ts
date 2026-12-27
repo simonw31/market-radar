@@ -5,6 +5,7 @@ import { absorbCopy, createTwinFinder, LINKEDIN } from './lib/duplicates'
 import { loadProfile, type RadarProfile } from './lib/profiles'
 import { compileProfile, contractKind, normalize } from './lib/scoring'
 import { createSorter, termsOf } from './lib/matching'
+import { textHash } from './lib/reviews'
 import { recordSuccess } from './lib/sourceHealth'
 import { displayCompany, sourceDirectory, sourceNames } from './lib/sources'
 
@@ -398,6 +399,7 @@ export async function storeOffer(
     description: undefined,
     publishedAt,
     terms: termsOf({ title: job.title, publishedAt, firstSeenAt }, description),
+    contentHash: textHash(job.title, description),
     active: true,
     channel,
     lastSeenAt: seenAt,
