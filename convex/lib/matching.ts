@@ -1,8 +1,9 @@
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
+import { alertSettings, deservesAlert, type AlertSettings } from './alertSettings'
 import { loadProfiles, type RadarProfile } from './profiles'
-import { classifyFit, readTerms, seemsLong, type Availability } from './schedule'
+import { classifyFit, readTerms, type Availability } from './schedule'
 import { compileProfile, contractKind, normalize, CONTRACT_TYPES } from './scoring'
 import { displayCompany, preferredSources, sourceNames } from './sources'
 import { inPreferredZone } from './zones'
@@ -86,7 +87,7 @@ export const termsOf = (job: { title: string; publishedAt?: number; firstSeenAt:
   readTerms(job.title, description, job.publishedAt ?? job.firstSeenAt)
 
 /** Every P1 ranks above this, every other offer below. */
-export const P1_RANK = 8e13
+const P1_RANK = 8e13
 
 type Row = Omit<Doc<'matches'>, '_id' | '_creationTime'>
 
@@ -125,7 +126,7 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     fitReason: reason,
     startLabel: terms.start?.label ?? (terms.asap ? 'dès que possible' : undefined),
     durationLabel: terms.duration?.label,
-    instant: priority === 'P1' && nearby && !(contracts.includes('Stage') && seemsLong(terms)),
+    nearby,
     rank:
       (priority === 'P1' ? P1_RANK : 0) +
       (fit === 'colle' ? 4e13 : 0) +
@@ -139,7 +140,8 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
 export async function createSorter(ctx: MutationCtx, only?: string) {
   const profiles = (await loadProfiles(ctx))
     .filter((profile) => usesPipeline(profile) && (!only || profile.id === only))
-    .map((profile) => ({ profile, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS } }))
+    .map((profile) => ({ profile, settings: null as AlertSettings | null, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS } }))
+  for (const item of profiles) item.settings = await alertSettings(ctx, item.profile.id)
   const states = new Map<string, Doc<'pipelineStates'> | null>()
   const stateFor = async (profileId: string) => {
     if (!states.has(profileId)) states.set(profileId, await pipelineState(ctx, profileId))
@@ -154,7 +156,7 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
      */
     async sort(job: Doc<'jobs'>, options: { quiet?: boolean; decision?: string } = {}) {
       const now = Date.now()
-      for (const { profile, compiled, deltas } of profiles) {
+      for (const { profile, settings, compiled, deltas } of profiles) {
         const existing = await ctx.db
           .query('matches')
           .withIndex('by_profile_job', (q) => q.eq('profileId', profile.id).eq('jobId', job._id))
@@ -164,7 +166,8 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
         const triage = options.decision ?? existing?.triage ?? 'nouveau'
         const view = viewOf({ ...offer, triage })
         let { pending, alertedAt } = existing ?? {}
-        if (view !== 'a_trier') pending = undefined
+        const wanted = (view === 'a_trier' || view === 'hors_dates') && settings !== null && deservesAlert(offer, settings)
+        if (!wanted) pending = undefined
         else if (!alertedAt && !pending) {
           // Offers known before the alerts were turned on are not news.
           if (options.quiet || options.decision || !(await stateFor(profile.id))?.activatedAt) alertedAt = now

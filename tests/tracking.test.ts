@@ -41,6 +41,23 @@ describe('suivi', () => {
     assert.equal((await list())[0]?.updatedAt, updatedAt, 'un renvoi identique ne change rien')
   })
 
+  it('modifie la ligne désignée au lieu d’en créer une seconde', async () => {
+    // Born on the server, without a Mac id.
+    const born = await db.run((ctx) =>
+      ctx.db.insert('applications', { profileId: PROFILE, candidateEmail: '', company: 'Banque Exemple', jobTitle: 'Stage data', status: 'suivi', createdAt: MORNING, updatedAt: MORNING }),
+    )
+    assert.equal(await record({ trackingId: born, status: 'envoyee' }), born)
+    const [row, ...rest] = await list()
+    assert.equal(rest.length, 0)
+    assert.equal(row?.clientId, 'mac-1')
+    assert.equal(row?.status, 'envoyee')
+    assert.equal(await record({ status: 'envoyee' }), born, 'retrouvée ensuite par son clientId')
+    // Another line keeps its own id, and an unknown one becomes a new line.
+    assert.equal(await record({ clientId: 'mac-2', trackingId: born, status: 'entretien' }), born)
+    assert.equal((await list())[0]?.clientId, 'mac-1')
+    assert.notEqual(await record({ clientId: 'mac-3', trackingId: 'inconnu' }), born)
+  })
+
   it('n’écrase jamais une valeur plus récente', async () => {
     await record({ status: 'prete', notes: 'récent', at: MORNING })
     await record({ status: 'a_preparer', notes: 'ancien', company: 'Ancien nom', at: MORNING - HOUR })

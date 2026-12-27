@@ -210,7 +210,7 @@ Puis `docker compose up -d worker`.
 
 ### Alertes et disponibilités (facultatif)
 
-Les alertes démarrent quand un profil a des **disponibilités** : pour chaque contrat, une date de début et une date de fin (`endDate`) ou une durée (`months`). Chaque offre est alors classée d'après son titre et sa description : elle colle, elle est à vérifier (date ou durée non précisée), ou elle ne colle pas (jamais d'alerte).
+Les alertes démarrent quand un profil a des **disponibilités** : pour chaque contrat, une date de début et une date de fin (`endDate`) ou une durée (`months`). Chaque offre est alors classée d'après son titre et sa description : elle colle, elle est à vérifier (date ou durée non précisée), ou elle ne colle pas.
 
 Les commandes d'administration passent par la clé de la base, sans l'afficher :
 
@@ -222,8 +222,9 @@ Les commandes d'administration passent par la clé de la base, sans l'afficher :
 
 L'activation envoie un seul résumé des offres déjà connues, puis :
 
-- une offre P1 dans une zone préférée part tout de suite, les autres sont groupées une fois par heure (y compris un P1 réservé aux stages de fin d'études d'après son texte) ;
-- de 22 h à 7 h, tout attend 7 h ;
+- une offre dont le score atteint 75 alerte tout de suite dans une zone préférée, une fois par heure ailleurs ; en dessous, elle est seulement à trier ;
+- une offre hors dates alerte aussi à partir de 85, en le disant ;
+- de 22 h à 7 h, tout attend 7 h (seuils et heures : `pipeline:saveAlertSettings`) ;
 - une source qui revient après plus de 48 h de silence donne un seul résumé ;
 - une source muette depuis 24 h est signalée une fois par jour.
 

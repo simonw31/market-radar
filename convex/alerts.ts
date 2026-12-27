@@ -3,7 +3,8 @@ import type { Doc } from './_generated/dataModel'
 import { mutation, type MutationCtx } from './_generated/server'
 import { alertOffers, insertAlert, markAlerted, uniqueOffers } from './lib/alerting'
 import { healthText, returnText } from './lib/alertText'
-import { isDaytime, parisTime } from './lib/clock'
+import { quietOf, sharedSettings } from './lib/alertSettings'
+import { isQuiet, parisTime } from './lib/clock'
 import { resumeRebuilds } from './lib/matching'
 import { silentSources } from './lib/sourceHealth'
 import { sourceNames } from './lib/sources'
@@ -30,10 +31,10 @@ async function summarize(ctx: MutationCtx, now: number) {
       .map((state) => ({
         name: sourceNames[state.key] ?? state.key,
         count: state.lastCount ?? 0,
-        compatible: offers.filter((offer) => offer.sourceKey === state.key).length,
+        wanted: offers.filter((offer) => offer.sourceKey === state.key).length,
       }))
-      .filter((source) => source.compatible)
-      .sort((a, b) => b.compatible - a.compatible)
+      .filter((source) => source.wanted)
+      .sort((a, b) => b.wanted - a.wanted)
     await insertAlert(ctx, { kind: 'resume', text: returnText(sources, offers), jobIds: offers.map((offer) => offer.jobId) })
     await markAlerted(ctx, rows)
   }
@@ -49,9 +50,11 @@ export const tick = mutation({
   handler: async (ctx, { phone }) => {
     const now = Date.now()
     await resumeRebuilds(ctx, now)
-    if (isDaytime(now)) {
-      const state = await ctx.db.query('alertState').withIndex('by_key', (q) => q.eq('key', 'alerts')).unique()
-      const changes: { lastDigestAt?: number; lastHealthDay?: string } = {}
+    const settings = await sharedSettings(ctx)
+    const state = await ctx.db.query('alertState').withIndex('by_key', (q) => q.eq('key', 'alerts')).unique()
+    const changes: { lastDigestAt?: number; lastHealthDay?: string; phoneConfigured?: boolean } = {}
+    if (state?.phoneConfigured !== phone) changes.phoneConfigured = phone
+    if (!isQuiet(now, quietOf(settings))) {
 
       await summarize(ctx, now)
 
@@ -71,11 +74,10 @@ export const tick = mutation({
           changes.lastHealthDay = day
         }
       }
-
-      if (Object.keys(changes).length) {
-        if (state) await ctx.db.patch(state._id, changes)
-        else await ctx.db.insert('alertState', { key: 'alerts', ...changes })
-      }
+    }
+    if (Object.keys(changes).length) {
+      if (state) await ctx.db.patch(state._id, changes)
+      else await ctx.db.insert('alertState', { key: 'alerts', ...changes })
     }
 
     const due = await ctx.db
@@ -84,7 +86,7 @@ export const tick = mutation({
       .take(10)
     const out = []
     for (const alert of due) {
-      if (!phone) await ctx.db.patch(alert._id, { push: 'sans_telephone' })
+      if (!phone || !settings.phoneEnabled) await ctx.db.patch(alert._id, { push: 'sans_telephone' })
       else if (now - alert.at > PUSH_GIVE_UP) await ctx.db.patch(alert._id, { push: 'abandonnee' })
       else out.push({ id: alert._id, kind: alert.kind, ...alert.phone })
     }

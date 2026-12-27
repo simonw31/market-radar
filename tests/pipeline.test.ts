@@ -35,10 +35,12 @@ async function scheduled() {
   }
 }
 
+const far = (externalId: string, values = {}) => offer(externalId, { location: 'Cholet, France', ...values })
+
 async function activate(jobs = [offer('connue')]) {
   await db.mutation(api.settings.saveProfiles, { profiles: [profile] })
   await collect(jobs)
-  await db.mutation(internal.settings.setAvailabilities, { profileId: PROFILE, availabilities })
+  await db.mutation(internal.settings.setAvailabilities, { profileId: PROFILE, availabilities, zones: ['Île-de-France'] })
   await scheduled()
   // The first collection of a source waits for its own summary: it has nothing new to say.
   at(MORNING + 6 * MINUTE)
@@ -58,7 +60,7 @@ describe('alertes', () => {
     const first = await alerts()
     assert.equal(first.length, 1)
     assert.equal(first[0]?.kind, 'resume')
-    assert.match(first[0]?.title ?? '', /3 offres à trier, dont 2 P1/)
+    assert.match(first[0]?.title ?? '', /3 offres à trier, dont 2 au-dessus de ton seuil/)
     assert.equal(first[0]?.jobIds.length, 2)
     at(MORNING + 2 * HOUR)
     await collect([offer('a'), offer('b'), second('c')])
@@ -74,16 +76,16 @@ describe('alertes', () => {
     assert.equal((await feed()).items.length, 0)
   })
 
-  it('sonne tout de suite pour un P1, groupe le reste une fois par heure', async () => {
+  it('sonne tout de suite dans la zone, groupe le reste une fois par heure, se tait sous le seuil', async () => {
     await activate()
     const start = MORNING + HOUR
     at(start)
-    await collect([offer('connue'), offer('urgent'), second('x'), second('y')])
+    await collect([offer('connue'), offer('urgent'), far('x'), far('y'), second('faible')])
     const [, instant, ...others] = await alerts()
     assert.equal(instant?.kind, 'offre')
     assert.equal(instant?.url, 'https://example.com/offres/urgent')
-    assert.match(instant?.title ?? '', /^P1 · Natixis · Stage Data Analyst urgent/)
-    assert.match(instant?.body ?? '', /Stage · Paris\nColle à tes dates : début 1er juin 2027, 3 mois\nRepérée aujourd’hui/)
+    assert.match(instant?.title ?? '', /^Natixis · Stage Data Analyst urgent/)
+    assert.match(instant?.body ?? '', /Stage · Paris\nColle à tes dates : début 1er juin 2027, 3 mois\nRepérée aujourd’hui, score 100$/)
     assert.equal(others.length, 0)
 
     at(start + MINUTE)
@@ -94,7 +96,7 @@ describe('alertes', () => {
 
     // Next hour not reached yet.
     at(start + 30 * MINUTE)
-    await collect([offer('connue'), offer('urgent'), second('x'), second('y'), second('z')])
+    await collect([offer('connue'), offer('urgent'), far('x'), far('y'), far('z'), second('faible')])
     await tick()
     assert.equal((await alerts(group?.at)).length, 0)
     at(start + 62 * MINUTE)
@@ -125,7 +127,7 @@ describe('alertes', () => {
     at(night - 30 * HOUR)
     await collect([offer('connue')])
     at(night)
-    await collect([offer('connue'), offer('nuit1'), second('nuit2')])
+    await collect([offer('connue'), offer('nuit1'), far('nuit2')])
     await tick()
     const before = await alerts()
     assert.equal(before.length, 1)
@@ -140,8 +142,9 @@ describe('alertes', () => {
     assert.equal(pushes.filter((push) => push.kind === 'groupe').length, 1)
   })
 
-  it('écarte les offres hors dates sans alerter', async () => {
+  it('écarte les offres hors dates sans alerter quand leur alerte est coupée', async () => {
     await activate()
+    await db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, outOfDatesEnabled: false })
     at(MORNING + HOUR)
     await collect([offer('connue'), offer('long', { description: 'Stage de 6 mois à partir de janvier 2028.' })])
     await tick()
@@ -149,6 +152,41 @@ describe('alertes', () => {
     const outside = await feed('hors_dates')
     assert.equal(outside.counts.hors_dates, 1)
     assert.equal(outside.items[0]?.fit, 'ne_colle_pas')
+  })
+
+  it('alerte pour une offre hors dates très bien notée, en le disant', async () => {
+    await activate()
+    at(MORNING + HOUR)
+    const long = { description: 'Stage de 6 mois à partir de janvier 2028.' }
+    await collect([offer('connue'), offer('long', long), offer('moyen', { ...long, techScore: 4, marketScore: 4, fitScore: 4 })])
+    await tick()
+    const [known, alert, ...rest] = await alerts()
+    assert.equal(known?.outOfDates, false)
+    assert.equal(rest.length, 0)
+    assert.equal(alert?.outOfDates, true)
+    assert.match(alert?.title ?? '', /long$/)
+    assert.match(alert?.body ?? '', /^Hors de tes dates : début janvier 2028, 6 mois\n/)
+  })
+
+  it('suit les réglages : seuils, heures calmes, téléphone', async () => {
+    await activate()
+    const settings = () => db.query(api.pipeline.alertSettings, { profileId: PROFILE })
+    const save = (values: object) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, ...values })
+    assert.deepEqual(await settings(), { minScore: 75, outOfDatesEnabled: true, outOfDatesMinScore: 85, quietStart: '22:00', quietEnd: '07:00', phoneEnabled: true, phoneConfigured: false })
+    await tick(true)
+    assert.equal((await settings()).phoneConfigured, true)
+    for (const wrong of [{ minScore: 101 }, { outOfDatesMinScore: -1 }, { quietStart: '7:00' }, { quietEnd: '24:00' }]) await assert.rejects(save(wrong), /attendu/)
+    await assert.rejects(db.mutation(api.pipeline.saveAlertSettings, { profileId: 'autre', minScore: 10 }), /Profil introuvable/)
+
+    // 11:00 in Paris, in quiet hours that end at 11:30.
+    assert.equal(await save({ minScore: 10, quietStart: '10:30', quietEnd: '11:30', phoneEnabled: false }), null)
+    at(MORNING + HOUR)
+    await collect([offer('connue'), second('modeste')])
+    await tick(true)
+    assert.equal((await alerts()).length, 1)
+    at(MORNING + 91 * MINUTE)
+    assert.deepEqual(await tick(true), [], 'téléphone coupé dans les réglages')
+    assert.match((await alerts()).at(-1)?.title ?? '', /modeste$/)
   })
 
   it('résume le retour d’une source fermée, P1 en tête', async () => {
@@ -171,7 +209,7 @@ describe('alertes', () => {
     const summary = await alerts(before?.at)
     assert.equal(summary.length, 1)
     assert.equal(summary[0]?.kind, 'resume')
-    assert.equal(summary[0]?.title, 'Crédit Agricole CIB : 116 offres, 4 P1 compatibles')
+    assert.equal(summary[0]?.title, 'Crédit Agricole CIB : 116 offres, 4 à regarder')
     assert.match(summary[0]?.body ?? '', /^• P1, Crédit Agricole CIB/)
     // Nothing is lost: everything is in the list, and the suspension is lifted.
     assert.equal((await feed()).counts.a_trier, 117)
@@ -281,10 +319,8 @@ describe('tri', () => {
     assert.equal((await alerts()).length, 1)
   })
 
-  it('ne sonne que pour les P1 de la zone préférée, et classe la zone puis le secteur', async () => {
+  it('ne sonne que dans la zone préférée, et classe la zone puis le secteur', async () => {
     await activate()
-    await db.mutation(internal.settings.setAvailabilities, { profileId: PROFILE, availabilities, zones: ['Île-de-France'] })
-    await scheduled()
     const before = (await alerts()).length
     at(MORNING + HOUR)
     await collect([
@@ -293,18 +329,18 @@ describe('tri', () => {
       offer('pres', { location: 'PUTEAUX, IDF, France' }),
       offer('ecole', { description: 'Stage de fin d’études en école d’ingénieur.' }),
     ])
+    // Two alerts written in the same millisecond are one apart.
+    at(MORNING + HOUR + 1000)
     const rung = (await alerts()).slice(before)
-    assert.deepEqual(rung.map((alert) => alert.kind), ['offre'])
-    assert.match(rung[0]?.title ?? '', /pres/)
-    // Priority source read for the first time long ago: same order rules, other sector.
+    assert.deepEqual(rung.map((alert) => alert.title.split(' ').pop()).sort(), ['ecole', 'pres'])
     const titles = (await feed()).items.map((item) => item.title.split(' ').pop())
     assert.equal(titles.at(-1), 'ecole', 'dates à vérifier après celles qui collent')
     assert.ok(titles.indexOf('pres') < titles.indexOf('loin'))
     at(MORNING + 2 * HOUR)
     await tick()
     const digest = (await alerts()).at(-1)
-    assert.equal(digest?.kind, 'groupe')
-    assert.equal(digest?.jobIds.length, 2)
+    assert.equal(digest?.kind, 'offre')
+    assert.match(digest?.title ?? '', /loin$/)
   })
 
   it('reprend un retri interrompu là où il s’est arrêté', async () => {
