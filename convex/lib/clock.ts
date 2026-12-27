@@ -4,7 +4,7 @@
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 
-/** Alerts ring between these two hours; what comes in the night waits for the morning. */
+/** Sites are read more often between these two hours. */
 export const DAY_START = 7
 export const DAY_END = 22
 
@@ -44,4 +44,21 @@ export function nextDaytime(at: number) {
 /** Calendar days between two moments, in Paris. */
 export function daysBetween(from: number, to: number) {
   return Math.round((Date.parse(parisTime(to).day) - Date.parse(parisTime(from).day)) / DAY)
+}
+
+/** Hours without alerts, in minutes since midnight in Paris. May span midnight. */
+export type Quiet = { start: number; end: number }
+
+export function isQuiet(at: number, { start, end }: Quiet) {
+  const { hour, minute } = parisTime(at)
+  const now = hour * 60 + minute
+  return start <= end ? now >= start && now < end : now >= start || now < end
+}
+
+/** `at` itself when alerts may ring, else the end of the quiet hours. */
+export function nextLoud(at: number, quiet: Quiet) {
+  if (!isQuiet(at, quiet)) return at
+  const { hour, minute, day } = parisTime(at)
+  const today = hour * 60 + minute < quiet.end
+  return parisEpoch(today ? day : new Date(Date.parse(`${day}T00:00:00Z`) + DAY).toISOString().slice(0, 10), quiet.end / 60)
 }

@@ -457,7 +457,7 @@ function judgeStart(terms: OfferTerms, wanted: number): Verdict {
 }
 
 /** No length given, but aimed at final-year students: probably six months. */
-export const seemsLong = (terms: OfferTerms) => !terms.duration && !terms.summer && Boolean(terms.long || terms.finalYear)
+const seemsLong = (terms: OfferTerms) => !terms.duration && !terms.summer && Boolean(terms.long || terms.finalYear)
 
 function judgeDuration(terms: OfferTerms, wanted: number | undefined): Verdict {
   if (!terms.duration) {

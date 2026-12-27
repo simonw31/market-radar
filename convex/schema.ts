@@ -220,8 +220,8 @@ export default defineSchema({
     view: v.string(),
     // P1 first, then dates that fit, preferred area, preferred sector, and the most recent.
     rank: v.number(),
-    // Rings as soon as it is found: P1 in a preferred area. The others wait for the hourly list.
-    instant: v.optional(v.boolean()),
+    // In a preferred area: alerts at once. The others wait for the hourly list.
+    nearby: v.optional(v.boolean()),
     // Waiting for an alert: collecte (run not finished) | groupe | resume
     pending: v.optional(v.string()),
     // Set once: an offer never triggers two alerts.
@@ -287,15 +287,30 @@ export default defineSchema({
     pushAt: v.number(),
     attempts: v.number(),
     replies: v.optional(v.number()),
+    // One offer that does not fit the dates, but too good to miss.
+    outOfDates: v.optional(v.boolean()),
   })
     .index('by_at', ['at'])
     .index('by_kind_at', ['kind', 'at'])
     .index('by_push', ['push', 'pushAt']),
+  // Thresholds and quiet hours, per profile. Absent: see DEFAULT_ALERTS.
+  alertSettings: defineTable({
+    profileId: v.string(),
+    minScore: v.number(),
+    outOfDatesEnabled: v.boolean(),
+    outOfDatesMinScore: v.number(),
+    quietStart: v.string(),
+    quietEnd: v.string(),
+    phoneEnabled: v.boolean(),
+    updatedAt: v.number(),
+  }).index('by_profile', ['profileId']),
   // Last hourly digest and last health alert.
   alertState: defineTable({
     key: v.string(),
     lastDigestAt: v.optional(v.number()),
     lastHealthDay: v.optional(v.string()),
+    // Said by the worker: is an ntfy topic set on this server?
+    phoneConfigured: v.optional(v.boolean()),
   }).index('by_key', ['key']),
   // Inbox watcher state (read-only IMAP) and the emails it linked.
   mailState: defineTable({

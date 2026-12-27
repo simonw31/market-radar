@@ -1,7 +1,8 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { digestText, offerText, replyText, sortOffers } from './alertText'
-import { isDaytime, nextDaytime } from './clock'
+import { quietOf, sharedSettings } from './alertSettings'
+import { isQuiet, nextLoud } from './clock'
 
 type Text = { title: string; body: string; url: string | undefined; links: Array<{ label: string; url: string }> }
 
@@ -10,14 +11,14 @@ const MAX_JOB_IDS = 100
 
 /**
  * Writes one alert. `at` always grows, so that a client asking "after X" never misses one;
- * at night it is set to 7 h, when it becomes visible and goes to the phone.
+ * during quiet hours it is set to their end, when it becomes visible and goes to the phone.
  */
 export async function insertAlert(
   ctx: MutationCtx,
-  alert: { kind: string; text: Text; phone?: Partial<Text>; jobIds?: Id<'jobs'>[]; urgent?: boolean; replies?: number },
+  alert: { kind: string; text: Text; phone?: Partial<Text>; jobIds?: Id<'jobs'>[]; urgent?: boolean; replies?: number; outOfDates?: boolean },
 ) {
   const last = await ctx.db.query('alerts').withIndex('by_at').order('desc').first()
-  const at = Math.max(nextDaytime(Date.now()), (last?.at ?? 0) + 1)
+  const at = Math.max(nextLoud(Date.now(), quietOf(await sharedSettings(ctx))), (last?.at ?? 0) + 1)
   const { text } = alert
   const phone = { ...text, ...alert.phone }
   return await ctx.db.insert('alerts', {
@@ -32,6 +33,7 @@ export async function insertAlert(
     pushAt: at,
     attempts: 0,
     replies: alert.replies,
+    ...(alert.outOfDates ? { outOfDates: true } : {}),
   })
 }
 
@@ -57,20 +59,20 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
   const [first] = offers
   if (!first) return
   if (offers.length === 1) {
-    await insertAlert(ctx, { kind: 'offre', text: offerText(first, Date.now()), jobIds: [first.jobId], urgent: first.instant })
+    await insertAlert(ctx, { kind: 'offre', text: offerText(first, Date.now()), jobIds: [first.jobId], urgent: first.nearby, outOfDates: first.fit === 'ne_colle_pas' })
   } else {
     await insertAlert(ctx, {
       kind: 'groupe',
       text: digestText(offers),
       jobIds: offers.map((offer) => offer.jobId),
-      urgent: offers.some((offer) => offer.instant),
+      urgent: offers.some((offer) => offer.nearby),
     })
   }
   await markAlerted(ctx, offers)
 }
 
 /**
- * A run of `sourceKey` just succeeded: P1 of the preferred area ring now, the rest waits for the hourly digest.
+ * A run of `sourceKey` just succeeded: offers of the preferred area ring now, the rest waits for the hourly digest.
  * `silent` source (first run, or back after 48 h): everything waits for one summary.
  */
 export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silent: boolean) {
@@ -79,7 +81,7 @@ export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silen
     .withIndex('by_pending', (q) => q.eq('pending', 'collecte').eq('sourceKey', sourceKey))
     .collect()
   if (!rows.length) return
-  const instant = !silent && isDaytime(Date.now()) ? rows.filter((row) => row.instant) : []
+  const instant = !silent && !isQuiet(Date.now(), quietOf(await sharedSettings(ctx))) ? rows.filter((row) => row.nearby) : []
   const waiting = rows.filter((row) => !instant.includes(row))
   for (const row of waiting) await ctx.db.patch(row._id, { pending: silent ? 'resume' : 'groupe' })
   const offers = uniqueOffers(instant)
