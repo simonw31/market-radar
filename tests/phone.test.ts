@@ -199,6 +199,38 @@ describe('page et notification', () => {
     assert.match(await html(true), /Voir la préparation/)
   })
 
+  it('montre l’avis de Claude, l’écart de score et les dates corrigées', async () => {
+    const plain = await html()
+    assert.match(plain, /Claude n’a pas relu cette offre/)
+    assert.match(plain, /class="big kw"/)
+    assert.match(plain, /class="fr"/)
+    await sync()
+    const [read] = (await db.query(api.pipeline.reviewQueue, { profileId: PROFILE, limit: 10 })).offers.filter((item) => / n$/.test(item.title))
+    assert.ok(read)
+    const review = { jobId: read.jobId, hash: read.hash, score: read.ruleScore - 14, reason: 'Une banque <b>& tes dates.' }
+    await db.mutation(api.pipeline.saveReviews, { profileId: PROFILE, reviews: [review] })
+    const text = await html()
+    assert.match(text, /<b>Avis de Claude<\/b><p>Une banque &lt;b&gt;&amp; tes dates\.<\/p><\/div>/)
+    assert.ok(!text.includes('Les mots-clés donnaient'))
+    assert.match(text, /class="big"/)
+    assert.match(text, /class="fr"/)
+    const etat = (page: string) => /data-etat="([^"]*)"/.exec(page)?.[1]
+    assert.notEqual(etat(text), etat(plain), 'la page ouverte se met à jour')
+
+    const data = await page()
+    assert.ok(data?.offer.review)
+    const corrected = { ...data.offer.review, score: data.offer.ruleScore - 15, datesQuote: '12 semaines <dès> juin', fitBefore: 'a_verifier' }
+    const show = (timeline: typeof data.timeline) =>
+      phonePage({ ...data, timeline, offer: { ...data.offer, review: corrected } }, { offer: true, now: Date.now(), nonce: 'essai' })
+    const fixed = show(data.timeline)
+    assert.match(fixed, new RegExp(`Les mots-clés donnaient ${data.offer.ruleScore}\\.`))
+    assert.match(fixed, /du 1er juin au 31 août 2027/)
+    assert.match(fixed, /<q class="colle">12 semaines &lt;dès&gt; juin<\/q>/)
+    assert.match(fixed, /Avant, elles étaient à vérifier\./)
+    assert.ok(!fixed.includes('class="fr"'))
+    assert.ok(!show(null).includes('<b>Toi</b>'))
+  })
+
   it('n’affiche jamais de code venu d’une annonce, du Mac ou de l’adresse', async () => {
     const data = await page()
     assert.ok(data)

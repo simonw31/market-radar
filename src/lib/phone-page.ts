@@ -46,8 +46,19 @@ main{min-height:100vh;min-height:100dvh;max-width:560px;margin:0 auto;display:fl
 .top a{color:var(--acc);font-weight:500;text-decoration:none;padding:11px 8px;margin:-6px -8px -6px 0;white-space:nowrap}
 h1{font-size:25px;line-height:1.22;margin:0 0 4px;font-weight:650;letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
 .co{margin:0 0 14px;color:var(--ink2);overflow-wrap:anywhere}
-.scs{display:flex;align-items:center;gap:13px;margin:0 0 11px}
+.scs{display:flex;align-items:center;gap:13px;margin:0 0 9px}
 .big{font:600 29px/1 var(--mono)}
+.big.kw{font-weight:400;color:#77736a}
+.rev{margin:0 0 14px}
+.rev b{display:block;font-size:14.5px;font-weight:600;color:var(--ink2);margin-bottom:1px}
+.rev p{margin:0;line-height:1.42;text-wrap:pretty;overflow-wrap:anywhere}
+.rev small{display:block;font-size:15.5px;color:var(--ink2);margin-top:3px}
+.norev{margin:0 0 14px;font-size:15.5px;color:var(--ink2)}
+.cit{border:1px solid var(--line);border-radius:4px;background:#fff;font-size:16px;padding:11px 13px;display:grid;gap:8px}
+.cit div{display:grid;grid-template-columns:66px 1fr}
+.cit b{font-weight:500;color:var(--ink2)}
+.cit q{quotes:"«\\00a0" "\\00a0»";font-weight:600;overflow-wrap:anywhere}
+.cit .colle{color:var(--ok)}.cit .a_verifier{color:var(--warn)}.cit .ne_colle_pas{color:var(--err)}
 .tag{font-size:14px;border:1px solid var(--line2);border-radius:4px;padding:0 6px;line-height:22px;white-space:nowrap;color:var(--ink3)}
 .tag.colle{color:var(--ok);border-color:#b9d3bf;background:var(--ok-soft)}
 .tag.a_verifier{color:var(--warn);border-color:#e2c58a;background:var(--warn-soft)}
@@ -173,6 +184,38 @@ const FIT_LABELS: Record<string, string> = {
 	ne_colle_pas: "ne colle pas",
 };
 
+/** Said only when Claude moved the score by that much. */
+const BIG_GAP = 15;
+
+function reviewView({ review, ruleScore }: PhoneOffer["offer"]) {
+	if (!review)
+		return '<p class="norev">Score des mots-clés. Claude n’a pas relu cette offre.</p>';
+	const gap = Math.abs(review.score - ruleScore) >= BIG_GAP;
+	return `<div class="rev"><b>Avis de Claude</b><p>${esc(review.reason)}</p>${gap ? `<small>Les mots-clés donnaient ${Math.round(ruleScore)}.</small>` : ""}</div>`;
+}
+
+const FIT_BEFORE: Record<string, string> = {
+	colle: "elles collaient",
+	a_verifier: "elles étaient à vérifier",
+	ne_colle_pas: "elles ne collaient pas",
+};
+
+/** "du 1er juin au 31 août 2027", "12 mois dès le 1er septembre 2027". */
+function youLabel({ from, to, label }: Timeline["you"]) {
+	const range = label.includes(" au ");
+	const year = Math.floor((range ? to - 0.01 : from) / 12);
+	return `${range ? "du " : ""}${label} ${year}`;
+}
+
+/** The bars, or the words of the ad when Claude corrected the dates: the bars come from the rules. */
+function datesView(offer: PhoneOffer["offer"], timeline: Timeline | null) {
+	const { review, fit, fitReason } = offer;
+	if (!review?.datesQuote)
+		return `${timeline ? bars(timeline, esc(fit)) : ""}<p class="why">${esc(fitReason)}.</p>`;
+	const before = FIT_BEFORE[review.fitBefore ?? ""];
+	return `<div class="cit">${timeline ? `<div><b>Toi</b><span>${esc(youLabel(timeline.you))}</span></div>` : ""}<div><b>L’offre</b><q class="${esc(fit)}">${esc(review.datesQuote)}</q></div></div><p class="why">Dates relues par Claude.${before ? ` Avant, ${before}.` : ""}</p>`;
+}
+
 function offerView(data: PhoneOffer, now: number) {
 	const { offer, summary, timeline, macOnline, preparation } = data;
 	const url = webUrl(offer.url);
@@ -194,8 +237,8 @@ function offerView(data: PhoneOffer, now: number) {
 		title: `${offer.company} · ${offer.title}`,
 		body: `<p class="top"><b>${esc(ageLabel({ firstSeenAt: offer.firstSeenAt, publishedAt: offer.publishedAt ?? undefined }, now))}</b>${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">Voir l’annonce</a>` : ""}</p>
 <h1>${esc(offer.title)}</h1><p class="co">${[offer.company, offer.contractKind, offer.location].filter(Boolean).map(esc).join(" · ")}</p>
-<div class="scs"><span class="big" aria-label="Score ${Math.round(offer.score)} sur 100">${Math.round(offer.score)}</span><span class="tag ${esc(offer.fit)}">${FIT_LABELS[offer.fit] ?? ""}</span>${offer.active ? "" : '<span class="tag">plus en ligne</span>'}</div>
-${timeline ? bars(timeline, esc(offer.fit)) : ""}<p class="why">${esc(offer.fitReason)}.</p>
+<div class="scs"><span class="big${offer.review ? "" : " kw"}" aria-label="Score ${offer.review ? "donné par Claude" : "des mots-clés"} : ${Math.round(offer.score)} sur 100">${Math.round(offer.score)}</span><span class="tag ${esc(offer.fit)}">${FIT_LABELS[offer.fit] ?? ""}</span>${offer.active ? "" : '<span class="tag">plus en ligne</span>'}</div>
+${reviewView(offer)}${datesView(offer, timeline)}
 <h2>La mission</h2>${items.length ? `<ul class="mis">${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : '<p class="co">À lire dans l’annonce.</p>'}`,
 		footer: `${macLine(macOnline, "Mac fermé : à préparer plus tard")}${main}${keep}${dismissed ? button("nouveau", "Écartée", "on") : button("ecarte", "Écarter")}`,
 	};
@@ -320,6 +363,9 @@ export function phonePage(
 		macOnline,
 		offer.triage,
 		offer.active,
+		offer.fit,
+		// The page open on the phone shows the review as soon as it comes.
+		offer.review?.at,
 	].join("|");
 	const notice = options.notice && NOTICES[options.notice];
 	return layout(
