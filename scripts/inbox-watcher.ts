@@ -3,6 +3,7 @@ import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { api } from '../convex/_generated/api'
 import type { Id } from '../convex/_generated/dataModel'
+import { isOfferAlert } from './offer-mails'
 import { smtpConfiguration } from './report-email'
 
 // READ-ONLY inbox watcher: opens INBOX read-only (nothing is marked as read,
@@ -93,7 +94,7 @@ function match(items: WatchItem[], email: { from: string; subject: string; body:
   return best && best.score >= 4 ? best.item : null
 }
 
-function credentials() {
+export function credentials() {
   const smtp = smtpConfiguration()
   return {
     host: process.env.IMAP_HOST?.trim() || (smtp.host.includes('gmail') || smtp.host.includes('google') ? 'imap.gmail.com' : smtp.host.replace(/^smtp\./, 'imap.')),
@@ -138,6 +139,8 @@ export async function checkInbox(client: ConvexHttpClient) {
         // Never look at what the person sent, only at what they received.
         if (fromAddress?.address && fromAddress.address.toLowerCase() === user.toLowerCase()) continue
         const subject = envelope?.subject ?? ''
+        // "Interview" or "application" in a job alert is not an answer from a recruiter.
+        if (isOfferAlert(fromAddress?.address ?? '', subject)) continue
         let body = ''
         try {
           const parsed = await simpleParser(message.source ?? Buffer.alloc(0))

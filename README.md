@@ -230,6 +230,8 @@ L'activation envoie un seul résumé des offres déjà connues, puis :
 
 **Téléphone** : `NTFY_URL` et `NTFY_TOPIC` dans `.env`, puis `docker compose up -d worker`. Le sujet ntfy sert de mot de passe : choisis un nom long et aléatoire. Les notifications ne contiennent que des informations publiques des annonces.
 
+**Alertes emploi reçues par mail** : si le lecteur de boîte mail est actif, les offres des alertes LinkedIn et des alertes des sites Workday suivis (Airbus, Deloitte, Renault, Michelin, Air Liquide, Edenred, Pernod Ricard, Unibail-Rodamco-Westfield) rejoignent le même tri. Tout est lu dans le mail, en lecture seule : aucune page LinkedIn n'est ouverte. Une offre déjà vue sur le site de l'entreprise n'est pas comptée deux fois. Sans description, l'offre est jugée sur son titre, qui doit dire « stage » ou « alternance ». `OFFER_MAILS_ENABLED=false` désactive cette lecture. Pour ajouter un expéditeur : `alertSenders` dans `scripts/offer-mails.ts`.
+
 **Source fermée ou bloquée** : la déclarer évite les alertes de panne. Elle reste interrogée environ deux fois par jour, et la déclaration tombe d'elle-même dès qu'elle rend de nouveau des offres.
 
 ```bash

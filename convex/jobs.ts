@@ -1,13 +1,14 @@
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
+import { absorbCopy, createTwinFinder, LINKEDIN } from './lib/duplicates'
 import { loadProfile, type RadarProfile } from './lib/profiles'
 import { compileProfile, contractKind, normalize } from './lib/scoring'
 import { createSorter, termsOf } from './lib/matching'
 import { recordSuccess } from './lib/sourceHealth'
 import { displayCompany, sourceDirectory, sourceNames } from './lib/sources'
 
-const jobInput = v.object({
+export const jobInput = v.object({
   sourceKey: v.string(),
   externalId: v.string(),
   company: v.string(),
@@ -356,51 +357,74 @@ function sameJob(existing: Doc<'jobs'>, job: Omit<typeof jobInput.type, 'descrip
   )
 }
 
+/** Writes one offer if it is new or changed, then sorts it. Absent `channel` = career site. */
+export async function storeOffer(
+  ctx: MutationCtx,
+  { sorter, twins, job: input, seenAt, channel }: {
+    sorter: Awaited<ReturnType<typeof createSorter>>
+    twins: ReturnType<typeof createTwinFinder>
+    job: typeof jobInput.type
+    seenAt: number
+    channel?: string
+  },
+) {
+  const now = Date.now()
+  const { description, publishedAt: published, ...job } = input
+  const existing = await ctx.db
+    .query('jobs')
+    .withIndex('by_source_external', (q) => q.eq('sourceKey', job.sourceKey).eq('externalId', job.externalId))
+    .unique()
+  const details = existing
+    ? await ctx.db
+        .query('jobDetails')
+        .withIndex('by_job', (q) => q.eq('jobId', existing._id))
+        .unique()
+    : null
+  // Sites push the date forward when they refresh an offer: the first one is the real one.
+  const dates = [existing?.publishedAt, published && published > 0 ? Math.min(published, now) : undefined]
+  const publishedAt = dates.some(Boolean) ? Math.min(...dates.filter((date): date is number => Boolean(date))) : undefined
+  const firstSeenAt = existing?.firstSeenAt ?? seenAt
+  const same = Boolean(existing && existing.channel === channel && sameJob(existing, job))
+  if (existing && same && existing.terms && existing.publishedAt === publishedAt && details?.description === description) {
+    // Unchanged offer: a tiny write instead of rewriting everything keeps
+    // collections under the 4 MiB/s write budget of self-hosted Convex.
+    if (existing.lastSeenAt !== seenAt) await ctx.db.patch(existing._id, { lastSeenAt: seenAt })
+    return
+  }
+  const values = {
+    ...job,
+    // Explicitly clear stale values (undefined removes the field).
+    requiredExperienceYears: job.requiredExperienceYears,
+    description: undefined,
+    publishedAt,
+    terms: termsOf({ title: job.title, publishedAt, firstSeenAt }, description),
+    active: true,
+    channel,
+    lastSeenAt: seenAt,
+    updatedAt: existing && same ? existing.updatedAt : now,
+  }
+  const jobId = existing?._id ?? (await ctx.db.insert('jobs', { ...values, firstSeenAt }))
+  if (existing) await ctx.db.patch(jobId, values)
+  if (!details) await ctx.db.insert('jobDetails', { jobId, description, updatedAt: now })
+  else if (details.description !== description) await ctx.db.patch(details._id, { description, updatedAt: now })
+  const stored = await ctx.db.get(jobId)
+  if (!stored) return
+  if (!existing && channel !== LINKEDIN) {
+    const copy = await twins.copy(stored)
+    if (copy) {
+      await absorbCopy(ctx, copy, stored)
+      twins.forget()
+    }
+  }
+  if (sorter.active) await sorter.sort(stored)
+}
+
 export const upsertBatch = mutation({
   args: { jobs: v.array(jobInput), seenAt: v.number() },
   handler: async (ctx, args) => {
-    const now = Date.now()
     const sorter = await createSorter(ctx)
-    for (const { description, publishedAt: published, ...job } of args.jobs) {
-      const existing = await ctx.db
-        .query('jobs')
-        .withIndex('by_source_external', (q) => q.eq('sourceKey', job.sourceKey).eq('externalId', job.externalId))
-        .unique()
-      const details = existing
-        ? await ctx.db
-            .query('jobDetails')
-            .withIndex('by_job', (q) => q.eq('jobId', existing._id))
-            .unique()
-        : null
-      // Sites push the date forward when they refresh an offer: the first one is the real one.
-      const dates = [existing?.publishedAt, published && published > 0 ? Math.min(published, now) : undefined]
-      const publishedAt = dates.some(Boolean) ? Math.min(...dates.filter((date): date is number => Boolean(date))) : undefined
-      const firstSeenAt = existing?.firstSeenAt ?? args.seenAt
-      const same = Boolean(existing && sameJob(existing, job))
-      if (existing && same && existing.terms && existing.publishedAt === publishedAt && details?.description === description) {
-        // Unchanged offer: a tiny write instead of rewriting everything keeps
-        // collections under the 4 MiB/s write budget of self-hosted Convex.
-        if (existing.lastSeenAt !== args.seenAt) await ctx.db.patch(existing._id, { lastSeenAt: args.seenAt })
-        continue
-      }
-      const values = {
-        ...job,
-        // Explicitly clear stale values (undefined removes the field).
-        requiredExperienceYears: job.requiredExperienceYears,
-        description: undefined,
-        publishedAt,
-        terms: termsOf({ title: job.title, publishedAt, firstSeenAt }, description),
-        active: true,
-        lastSeenAt: args.seenAt,
-        updatedAt: existing && same ? existing.updatedAt : now,
-      }
-      const jobId = existing?._id ?? (await ctx.db.insert('jobs', { ...values, firstSeenAt }))
-      if (existing) await ctx.db.patch(jobId, values)
-      if (!details) await ctx.db.insert('jobDetails', { jobId, description, updatedAt: now })
-      else if (details.description !== description) await ctx.db.patch(details._id, { description, updatedAt: now })
-      const stored = sorter.active ? await ctx.db.get(jobId) : null
-      if (stored) await sorter.sort(stored)
-    }
+    const twins = createTwinFinder(ctx)
+    for (const job of args.jobs) await storeOffer(ctx, { sorter, twins, job, seenAt: args.seenAt })
     await sorter.flush()
   },
 })

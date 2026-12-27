@@ -97,6 +97,8 @@ services:
       PRIORITY_SOURCES: ${PRIORITY_SOURCES:-}
       PRIORITY_INTERVAL_MIN: ${PRIORITY_INTERVAL_MIN:-30}
       OTHER_INTERVAL_MIN: ${OTHER_INTERVAL_MIN:-180}
+      # Offers of job alert emails (LinkedIn, Workday), read-only
+      OFFER_MAILS_ENABLED: ${OFFER_MAILS_ENABLED:-true}
       # Alerts on the phone (empty = none)
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOPIC: ${NTFY_TOPIC:-}

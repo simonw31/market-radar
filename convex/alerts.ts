@@ -7,7 +7,7 @@ import { quietOf, sharedSettings } from './lib/alertSettings'
 import { isQuiet, parisTime } from './lib/clock'
 import { resumeRebuilds } from './lib/matching'
 import { silentSources } from './lib/sourceHealth'
-import { sourceNames } from './lib/sources'
+import { sourceLabel } from './lib/sources'
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
@@ -29,7 +29,7 @@ async function summarize(ctx: MutationCtx, now: number) {
   if (offers.length) {
     const sources = back
       .map((state) => ({
-        name: sourceNames[state.key] ?? state.key,
+        name: sourceLabel(state.key),
         count: state.lastCount ?? 0,
         wanted: offers.filter((offer) => offer.sourceKey === state.key).length,
       }))

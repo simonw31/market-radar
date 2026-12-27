@@ -5,7 +5,7 @@ import { alertSettings, deservesAlert, type AlertSettings } from './alertSetting
 import { loadProfiles, type RadarProfile } from './profiles'
 import { classifyFit, readTerms, type Availability } from './schedule'
 import { compileProfile, contractKind, normalize, CONTRACT_TYPES } from './scoring'
-import { displayCompany, preferredSources, sourceNames } from './sources'
+import { displayCompany, preferredSources, sourceLabel, sourceNames } from './sources'
 import { inPreferredZone } from './zones'
 
 // Sorting offers for the pipeline happens when they are written: one small row per
@@ -114,11 +114,12 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
     location: job.location,
     url: job.url,
     channel: job.channel ?? 'site',
-    sourceName: sourceNames[job.sourceKey] ?? job.company,
+    sourceName: sourceLabel(job.sourceKey),
     firstSeenAt: job.firstSeenAt,
     publishedAt: job.publishedAt,
     active: job.active,
-    relevant: relevant && compiled.eligible(job),
+    // An email gives no description: the score stays low, so the title alone decides.
+    relevant: (relevant || (Boolean(job.channel) && job.relevant)) && compiled.eligible(job),
     priority,
     score,
     keywords: matches,

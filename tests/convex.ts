@@ -8,6 +8,7 @@ const modules = {
   './convex/applications.ts': () => import('../convex/applications'),
   './convex/candidates.ts': () => import('../convex/candidates'),
   './convex/jobs.ts': () => import('../convex/jobs'),
+  './convex/offerMails.ts': () => import('../convex/offerMails'),
   './convex/operations.ts': () => import('../convex/operations'),
   './convex/pipeline.ts': () => import('../convex/pipeline'),
   './convex/settings.ts': () => import('../convex/settings'),
