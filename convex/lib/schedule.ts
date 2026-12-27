@@ -434,7 +434,7 @@ export function readTerms(title: string, description: string, reference: number)
   }
 }
 
-const parseDay = (value: string) => Date.parse(`${value}T00:00:00Z`)
+export const parseDay = (value: string) => Date.parse(`${value}T00:00:00Z`)
 
 /** Months the person is free for: 01/06 → 31/08 = 3. */
 export function availabilityMonths(availability: Availability) {

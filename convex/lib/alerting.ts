@@ -15,7 +15,7 @@ const MAX_JOB_IDS = 100
  */
 export async function insertAlert(
   ctx: MutationCtx,
-  alert: { kind: string; text: Text; phone?: Partial<Text>; jobIds?: Id<'jobs'>[]; urgent?: boolean; replies?: number; outOfDates?: boolean },
+  alert: { kind: string; text: Text; phone?: Partial<Text>; jobIds?: Id<'jobs'>[]; urgent?: boolean; replies?: number; outOfDates?: boolean; profileId?: string },
 ) {
   const last = await ctx.db.query('alerts').withIndex('by_at').order('desc').first()
   const at = Math.max(nextLoud(Date.now(), quietOf(await sharedSettings(ctx))), (last?.at ?? 0) + 1)
@@ -34,6 +34,7 @@ export async function insertAlert(
     attempts: 0,
     replies: alert.replies,
     ...(alert.outOfDates ? { outOfDates: true } : {}),
+    profileId: alert.profileId,
   })
 }
 
@@ -59,7 +60,14 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
   const [first] = offers
   if (!first) return
   if (offers.length === 1) {
-    await insertAlert(ctx, { kind: 'offre', text: offerText(first, Date.now()), jobIds: [first.jobId], urgent: first.nearby, outOfDates: first.fit === 'ne_colle_pas' })
+    await insertAlert(ctx, {
+      kind: 'offre',
+      text: offerText(first, Date.now()),
+      jobIds: [first.jobId],
+      urgent: first.nearby,
+      outOfDates: first.fit === 'ne_colle_pas',
+      profileId: first.profileId,
+    })
   } else {
     await insertAlert(ctx, {
       kind: 'groupe',

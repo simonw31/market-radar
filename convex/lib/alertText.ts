@@ -53,6 +53,8 @@ const links = (offers: AlertOffer[]) =>
     .slice(0, 3)
     .map((offer) => ({ label: cut(offer.company, 30), url: offer.url }))
 
+const adLink = (url: string) => (webUrl(url) ? [{ label: 'Annonce', url }] : [])
+
 /** One offer, alone. Out of the dates, the text says so first. */
 export function offerText(offer: AlertOffer, now: number) {
   const about = `${offer.contractKind} · ${cut(offer.location, 80)}`
@@ -61,7 +63,8 @@ export function offerText(offer: AlertOffer, now: number) {
     title: cut(`${offer.company} · ${offer.title}`, 160),
     body: [...lines, `${ageLabel(offer, now)}, score ${Math.round(offer.score)}`].map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('\n'),
     url: webUrl(offer.url),
-    links: [],
+    // Always there: it works even when the page of the server cannot be reached.
+    links: adLink(offer.url),
   }
 }
 
@@ -124,6 +127,20 @@ export function healthText(problems: Array<{ name: string; since: number; empty:
     url: undefined,
     links: [],
   }
+}
+
+type Prepared = { company: string; title: string; url: string }
+
+/** The Mac has finished what the phone asked for. Nothing was sent to the company. */
+export function readyText(offer: Prepared) {
+  return { title: 'CV et lettre prêts', body: cut(`${offer.company}, ${offer.title}. À relire sur ton Mac.`, 300), url: undefined, links: adLink(offer.url) }
+}
+
+/** What went wrong is said on the Mac and on the page, never through ntfy. */
+export function failedText(offer: Prepared, message: string | undefined) {
+  const about = cut(`${offer.company}, ${offer.title}.`, 260)
+  const text = { title: 'La préparation a échoué', url: undefined, links: adLink(offer.url) }
+  return { text: { ...text, body: message ? `${about} ${message}` : about }, phone: { body: `${about} Ouvre la fiche pour réessayer.` } }
 }
 
 const REPLY_LABELS: Record<string, string> = {
