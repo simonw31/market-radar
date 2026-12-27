@@ -3,8 +3,9 @@ import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type QueryCtx } from './_generated/server'
 import { insertAlert, markAlerted } from './lib/alerting'
+import { alertSettings as settingsOf, checkSettings, storedSettings } from './lib/alertSettings'
 import { activationText, webUrl } from './lib/alertText'
-import { createSorter, descriptionOf, describeOffer, P1_RANK, pipelineState, termsOf } from './lib/matching'
+import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
 import { loadProfile, loadProfiles } from './lib/profiles'
 import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
 import { sourceDirectory } from './lib/sources'
@@ -26,7 +27,7 @@ async function trackingIdFor(ctx: QueryCtx, profileId: string, jobId: Id<'jobs'>
   return applications.find((item) => item.profileId === profileId && item.status !== 'archived')?._id ?? null
 }
 
-type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'instant' | 'pending' | 'alertedAt' | 'triagedAt'>
+type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'nearby' | 'pending' | 'alertedAt' | 'triagedAt'>
 
 function toOffer(row: OfferRow, trackingId: string | null) {
   return {
@@ -139,11 +140,13 @@ export const rebuild = internalMutation({
     await ctx.db.patch(state._id, { activatedAt: now })
     const { counts } = (await ctx.db.get(state._id)) ?? state
     if (!counts.a_trier) return null
-    const top = await ctx.db
+    const { minScore } = await settingsOf(ctx, args.profileId)
+    const best = await ctx.db
       .query('matches')
-      .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier').gte('rank', P1_RANK))
+      .withIndex('by_view', (q) => q.eq('profileId', args.profileId).eq('view', 'a_trier'))
       .order('desc')
       .take(300)
+    const top = best.filter((row) => row.score >= minScore)
     await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })
     await markAlerted(ctx, top.filter((row) => !row.alertedAt))
     return null
@@ -170,7 +173,40 @@ export const alerts = query({
       body: row.body,
       jobIds: row.jobIds,
       url: row.url ?? null,
+      outOfDates: row.outOfDates ?? false,
     }))
+  },
+})
+
+export const alertSettings = query({
+  args: { profileId: v.string() },
+  handler: async (ctx, { profileId }) => {
+    const state = await ctx.db.query('alertState').withIndex('by_key', (q) => q.eq('key', 'alerts')).unique()
+    return { ...(await settingsOf(ctx, profileId)), phoneConfigured: state?.phoneConfigured ?? false }
+  },
+})
+
+/** Applies to offers found from now on: those already seen are not news. */
+export const saveAlertSettings = mutation({
+  args: {
+    profileId: v.string(),
+    minScore: v.optional(v.number()),
+    outOfDatesEnabled: v.optional(v.boolean()),
+    outOfDatesMinScore: v.optional(v.number()),
+    quietStart: v.optional(v.string()),
+    quietEnd: v.optional(v.string()),
+    phoneEnabled: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { profileId, ...changes }) => {
+    if (!(await loadProfiles(ctx)).some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
+    const given = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined))
+    const settings = { ...(await settingsOf(ctx, profileId)), ...given }
+    checkSettings(settings)
+    const stored = await storedSettings(ctx, profileId)
+    const values = { ...settings, updatedAt: Date.now() }
+    if (stored) await ctx.db.patch(stored._id, values)
+    else await ctx.db.insert('alertSettings', { profileId, ...values })
+    return null
   },
 })
 
@@ -262,6 +298,8 @@ const link = (value: string | undefined) => webUrl(text(value, 2000))
 export const recordTracking = mutation({
   args: {
     clientId: v.string(),
+    // A line born on the server: changed instead of creating a second one.
+    trackingId: v.optional(v.string()),
     profileId: v.string(),
     type: typeValidator,
     company: v.string(),
@@ -288,7 +326,11 @@ export const recordTracking = mutation({
     const at = Math.min(args.at, now)
     const jobId = (args.jobId && ctx.db.normalizeId('jobs', args.jobId)) || undefined
 
-    let existing = await ctx.db.query('applications').withIndex('by_client', (q) => q.eq('clientId', clientId)).first()
+    const sameClient = await ctx.db.query('applications').withIndex('by_client', (q) => q.eq('clientId', clientId)).first()
+    const trackingId = args.trackingId && ctx.db.normalizeId('applications', args.trackingId)
+    const designated = trackingId ? await ctx.db.get(trackingId) : null
+    // The line may be gone since it was noted offline: nothing is lost, it is then a new one.
+    let existing = designated?.profileId === profile.id && designated.status !== 'archived' ? designated : sameClient
     if (!existing && jobId) {
       // Already prepared or noted for the same offer: one line, not two.
       const same = await ctx.db.query('applications').withIndex('by_job', (q) => q.eq('jobId', jobId)).collect()
@@ -310,7 +352,7 @@ export const recordTracking = mutation({
     if (!existing) throw new Error('Candidature introuvable')
 
     const patch: Partial<Application> = {}
-    if (!existing.clientId) patch.clientId = clientId
+    if (!existing.clientId && (!sameClient || sameClient._id === existing._id)) patch.clientId = clientId
     if (jobId && !existing.jobId) patch.jobId = jobId
 
     if (at >= (existing.detailsAt ?? 0)) {

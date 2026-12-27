@@ -10,6 +10,7 @@ export type AlertOffer = {
   location: string
   url: string
   priority: string
+  score: number
   fit: string
   fitReason: string
   firstSeenAt: number
@@ -24,18 +25,24 @@ const lower = (value: string) => (/^\p{Lu}\p{Ll}/u.test(value) ? value.charAt(0)
 export const webUrl = (url: string | undefined) => (url && /^https?:\/\//i.test(url) ? url : undefined)
 
 export function ageLabel(offer: Pick<AlertOffer, 'publishedAt' | 'firstSeenAt'>, now: number) {
-  const days = Math.max(0, daysBetween(offer.publishedAt ?? offer.firstSeenAt, now))
+  const from = offer.publishedAt ?? offer.firstSeenAt
+  const days = Math.max(0, daysBetween(from, now))
   const verb = offer.publishedAt ? 'parue' : 'repérée'
+  // Most sites only give the day.
+  if (days === 0 && from % 3_600_000) {
+    const minutes = Math.max(1, Math.round((now - from) / 60_000))
+    return `${verb} il y a ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 60)} h`}`
+  }
   if (days === 0) return `${verb} aujourd’hui`
   if (days === 1) return `${verb} hier`
   return days < 60 ? `${verb} il y a ${days} jours` : `${verb} il y a ${Math.round(days / 30)} mois`
 }
 
 const fitLabel = (offer: AlertOffer) =>
-  offer.fit === 'colle' ? `Colle à tes dates : ${lower(offer.fitReason)}` : `Dates à vérifier : ${lower(offer.fitReason)}`
+  `${offer.fit === 'colle' ? 'Colle à tes dates' : offer.fit === 'ne_colle_pas' ? 'Hors de tes dates' : 'Dates à vérifier'} : ${lower(offer.fitReason)}`
 
 const line = (offer: AlertOffer) =>
-  `• ${offer.priority === 'P1' ? 'P1, ' : ''}${cut(offer.company, 40)} : ${cut(offer.title, 80)} (${offer.contractKind}, ${cut(offer.location, 30)}, ${offer.fit === 'colle' ? 'dates OK' : 'dates à vérifier'})`
+  `• ${offer.priority === 'P1' ? 'P1, ' : ''}${cut(offer.company, 40)} : ${cut(offer.title, 80)} (${offer.contractKind}, ${cut(offer.location, 30)}, ${offer.fit === 'colle' ? 'dates OK' : offer.fit === 'ne_colle_pas' ? 'hors dates' : 'dates à vérifier'})`
 
 /** Same order as the list to sort. */
 export const sortOffers = <T extends AlertOffer>(offers: T[]) => [...offers].sort((a, b) => b.rank - a.rank)
@@ -46,11 +53,13 @@ const links = (offers: AlertOffer[]) =>
     .slice(0, 3)
     .map((offer) => ({ label: cut(offer.company, 30), url: offer.url }))
 
-/** One offer, alone. */
+/** One offer, alone. Out of the dates, the text says so first. */
 export function offerText(offer: AlertOffer, now: number) {
+  const about = `${offer.contractKind} · ${cut(offer.location, 80)}`
+  const lines = offer.fit === 'ne_colle_pas' ? [fitLabel(offer), about] : [about, fitLabel(offer)]
   return {
-    title: cut(`${offer.priority === 'P1' ? 'P1 · ' : ''}${offer.company} · ${offer.title}`, 160),
-    body: [`${offer.contractKind} · ${cut(offer.location, 80)}`, fitLabel(offer), ageLabel(offer, now)].map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('\n'),
+    title: cut(`${offer.company} · ${offer.title}`, 160),
+    body: [...lines, `${ageLabel(offer, now)}, score ${Math.round(offer.score)}`].map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('\n'),
     url: webUrl(offer.url),
     links: [],
   }
@@ -72,21 +81,21 @@ export function digestText(sorted: AlertOffer[]) {
   }
 }
 
-/** Sources back (or new): how many offers, the compatible P1 first. `compatible` = new ones that fit. */
-export function returnText(sources: Array<{ name: string; count: number; compatible: number }>, sorted: AlertOffer[]) {
-  const p1 = sorted.filter((offer) => offer.priority === 'P1').length
+/** Sources back (or new): how many offers, and the new ones above the threshold. */
+export function returnText(sources: Array<{ name: string; count: number; wanted: number }>, sorted: AlertOffer[]) {
+  const wanted = `${sorted.length} à regarder`
   const total = sources.reduce((sum, source) => sum + source.count, 0)
   const names = sources.map((source) => source.name)
   return {
     title: cut(
       names.length <= 3
-        ? `${names.join(', ')} : ${plural(total, 'offre')}, ${p1} P1 ${p1 > 1 ? 'compatibles' : 'compatible'}`
-        : `${names.length} sources de retour : ${plural(total, 'offre')}, ${p1} P1`,
+        ? `${names.join(', ')} : ${plural(total, 'offre')}, ${wanted}`
+        : `${names.length} sources de retour : ${plural(total, 'offre')}, ${wanted}`,
       160,
     ),
     body: [
-      ...list(sorted.filter((offer) => offer.priority === 'P1')),
-      ...sources.slice(0, 12).map((source) => `${source.name} : ${plural(source.count, 'offre')}, dont ${plural(source.compatible, 'nouvelle compatible', 'nouvelles compatibles')}`),
+      ...list(sorted),
+      ...sources.slice(0, 12).map((source) => `${source.name} : ${plural(source.count, 'offre')}, dont ${plural(source.wanted, 'nouvelle')} à regarder`),
     ].join('\n'),
     url: undefined,
     links: links(sorted),
@@ -95,10 +104,10 @@ export function returnText(sources: Array<{ name: string; count: number; compati
 
 /** Alerts have just been turned on. */
 export function activationText(counts: { a_trier: number; hors_dates: number }, sorted: AlertOffer[]) {
-  const p1 = sorted.length
+  const above = sorted.length
   return {
-    title: `Alertes activées : ${plural(counts.a_trier, 'offre')} à trier, dont ${p1} P1`,
-    body: [...list(sorted), `${plural(counts.hors_dates, 'offre')} hors de tes dates, sans alerte.`].join('\n'),
+    title: `Alertes activées : ${plural(counts.a_trier, 'offre')} à trier, dont ${above} au-dessus de ton seuil`,
+    body: [...list(sorted), `${plural(counts.hors_dates, 'offre')} hors de tes dates, à part.`].join('\n'),
     url: undefined,
     links: links(sorted),
   }
