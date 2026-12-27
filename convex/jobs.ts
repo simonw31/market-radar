@@ -5,6 +5,7 @@ import { absorbCopy, createTwinFinder, LINKEDIN } from './lib/duplicates'
 import { loadProfile, type RadarProfile } from './lib/profiles'
 import { compileProfile, contractKind, normalize } from './lib/scoring'
 import { createSorter, termsOf } from './lib/matching'
+import { isLonger, textHash } from './lib/reviews'
 import { recordSuccess } from './lib/sourceHealth'
 import { displayCompany, sourceDirectory, sourceNames } from './lib/sources'
 
@@ -385,7 +386,7 @@ export async function storeOffer(
   const publishedAt = dates.some(Boolean) ? Math.min(...dates.filter((date): date is number => Boolean(date))) : undefined
   const firstSeenAt = existing?.firstSeenAt ?? seenAt
   const same = Boolean(existing && existing.channel === channel && sameJob(existing, job))
-  if (existing && same && existing.terms && existing.publishedAt === publishedAt && details?.description === description) {
+  if (existing && same && existing.terms && existing.contentHash && existing.publishedAt === publishedAt && details?.description === description) {
     // Unchanged offer: a tiny write instead of rewriting everything keeps
     // collections under the 4 MiB/s write budget of self-hosted Convex.
     if (existing.lastSeenAt !== seenAt) await ctx.db.patch(existing._id, { lastSeenAt: seenAt })
@@ -398,6 +399,7 @@ export async function storeOffer(
     description: undefined,
     publishedAt,
     terms: termsOf({ title: job.title, publishedAt, firstSeenAt }, description),
+    contentHash: textHash(job.title, description),
     active: true,
     channel,
     lastSeenAt: seenAt,
@@ -416,7 +418,9 @@ export async function storeOffer(
       twins.forget()
     }
   }
-  if (sorter.active) await sorter.sort(stored)
+  // More of the same text, or an offer stored before fingerprints existed: nothing new about it.
+  const quiet = existing?.channel === channel && Boolean(existing && (!existing.contentHash || (details && isLonger(details.description, description))))
+  if (sorter.active) await sorter.sort(stored, { quiet })
 }
 
 export const upsertBatch = mutation({

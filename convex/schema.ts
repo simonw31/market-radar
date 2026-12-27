@@ -35,6 +35,8 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     // Start window and duration read in the description at ingestion.
     terms: v.optional(termsValidator),
+    // Fingerprint of the title and the description.
+    contentHash: v.optional(v.string()),
     // Absent = career site. "linkedin" or "mail": read in a job alert email.
     channel: v.optional(v.string()),
   })
@@ -207,7 +209,28 @@ export default defineSchema({
     active: v.boolean(),
     relevant: v.boolean(),
     priority: v.string(),
+    // Final score: Claude's if there is one, else the rules'.
     score: v.number(),
+    ruleScore: v.optional(v.number()),
+    // What Claude said of the offer whose fingerprint was `hash`.
+    review: v.optional(
+      v.object({
+        score: v.number(),
+        reason: v.string(),
+        at: v.number(),
+        hash: v.string(),
+        // Dates proved by a quote of the ad, for the availabilities of that day.
+        datesFit: v.optional(v.string()),
+        datesQuote: v.optional(v.string()),
+        // What the rules said of the dates.
+        fitBefore: v.optional(v.string()),
+        availabilities: v.optional(v.string()),
+      }),
+    ),
+    // Current fingerprint of the offer.
+    hash: v.optional(v.string()),
+    // Place in the queue of reviews. Absent: nothing to review.
+    reviewRank: v.optional(v.number()),
     keywords: v.array(v.string()),
     fit: v.string(),
     fitReason: v.string(),
@@ -218,23 +241,30 @@ export default defineSchema({
     triagedAt: v.optional(v.number()),
     // a_trier | gardees | ecartees | hors_dates | aucune
     view: v.string(),
-    // P1 first, then dates that fit, preferred area, preferred sector, and the most recent.
+    // Best score first, then dates that fit, then the most recent.
     rank: v.number(),
     // In a preferred area: alerts at once. The others wait for the hourly list.
     nearby: v.optional(v.boolean()),
-    // Waiting for an alert: collecte (run not finished) | groupe | resume
+    // Waiting for an alert: collecte (run not finished) | avis (of Claude) | groupe | resume
     pending: v.optional(v.string()),
+    // `avis` only: rings at the latest then.
+    waitUntil: v.optional(v.number()),
+    // Already there when reviews or these criteria began: a better score is not news.
+    known: v.optional(v.boolean()),
     // Set once: an offer never triggers two alerts.
     alertedAt: v.optional(v.number()),
   })
     .index('by_profile_job', ['profileId', 'jobId'])
     .index('by_job', ['jobId'])
     .index('by_view', ['profileId', 'view', 'rank'])
+    .index('by_review', ['profileId', 'reviewRank', 'ruleScore'])
     .index('by_pending', ['pending', 'sourceKey']),
   // Counters and activation of the pipeline, per profile.
   pipelineStates: defineTable({
     profileId: v.string(),
     counts: v.object({ a_trier: v.number(), gardees: v.number(), ecartees: v.number(), hors_dates: v.number() }),
+    // Offers in the queue of reviews.
+    toReview: v.optional(v.number()),
     // Fingerprint of the criteria the rows were computed with.
     criteria: v.string(),
     // First full sort finished: alerts start from there.
@@ -320,6 +350,8 @@ export default defineSchema({
     .index('by_requested', ['profileId', 'requestedAt']),
   // Last sign of life of the companion on the Mac.
   macState: defineTable({ profileId: v.string(), seenAt: v.number() }).index('by_profile', ['profileId']),
+  // Reviews done today (Paris time), per profile.
+  reviewDays: defineTable({ profileId: v.string(), day: v.string(), done: v.number() }).index('by_profile', ['profileId']),
   // Thresholds and quiet hours, per profile. Absent: see DEFAULT_ALERTS.
   alertSettings: defineTable({
     profileId: v.string(),
@@ -329,6 +361,7 @@ export default defineSchema({
     quietStart: v.string(),
     quietEnd: v.string(),
     phoneEnabled: v.boolean(),
+    reviewEnabled: v.optional(v.boolean()),
     updatedAt: v.number(),
   }).index('by_profile', ['profileId']),
   // Last hourly digest and last health alert.

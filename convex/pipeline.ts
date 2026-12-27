@@ -3,15 +3,17 @@ import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import { deleteFiles, MAX_FILES, MAX_TOTAL_BYTES } from './drafts'
-import { insertAlert, markAlerted } from './lib/alerting'
+import { insertAlert, markAlerted, ring } from './lib/alerting'
 import { alertSettings as settingsOf, checkSettings, deservesAlert, storedSettings } from './lib/alertSettings'
 import { activationText, webUrl } from './lib/alertText'
 import { EMAIL_PATTERN } from './lib/application'
-import { createSorter, descriptionOf, describeOffer, pipelineState, termsOf } from './lib/matching'
+import { isMacOnline, macSeen } from './lib/mac'
+import { createSorter, descriptionOf, describeOffer, pipelineState, readText, termsOf } from './lib/matching'
 import { missionSummary } from './lib/missionSummary'
 import { openLink } from './lib/phoneLinks'
-import { askPreparation, cancelPreparation, isMacOnline, latestPreparation, macSeen, macWork, movePreparation } from './lib/preparations'
+import { askPreparation, cancelPreparation, latestPreparation, macWork, movePreparation } from './lib/preparations'
 import { loadProfile, loadProfiles } from './lib/profiles'
+import { countReviews, quotedDates, REVIEW_BATCH, reviewRank, reviewsToday, REVIEWS_PER_DAY } from './lib/reviews'
 import { isDeclared, lastSuccessfulRun, statusOf as sourceStatus } from './lib/sourceHealth'
 import { sourceDirectory } from './lib/sources'
 import { timelineOf } from './lib/timeline'
@@ -33,7 +35,16 @@ async function trackingIdFor(ctx: QueryCtx, profileId: string, jobId: Id<'jobs'>
   return applications.find((item) => item.profileId === profileId && item.status !== 'archived')?._id ?? null
 }
 
-type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'nearby' | 'pending' | 'alertedAt' | 'triagedAt'>
+type OfferRow = Omit<Doc<'matches'>, '_id' | '_creationTime' | 'view' | 'nearby' | 'pending' | 'waitUntil' | 'known' | 'reviewRank' | 'alertedAt' | 'triagedAt'>
+
+const reviewOf = ({ score, reason, at, datesQuote, fitBefore }: NonNullable<OfferRow['review']>) => ({
+  score,
+  reason,
+  at,
+  // Only when Claude corrected the dates.
+  datesQuote: datesQuote ?? null,
+  fitBefore: fitBefore ?? null,
+})
 
 function toOffer(row: OfferRow, trackingId: string | null) {
   return {
@@ -49,6 +60,8 @@ function toOffer(row: OfferRow, trackingId: string | null) {
     publishedAt: row.publishedAt ?? null,
     priority: row.priority,
     score: row.score,
+    ruleScore: row.ruleScore ?? row.score,
+    review: row.review ? reviewOf(row.review) : null,
     matches: row.keywords,
     fit: row.fit,
     fitReason: row.fitReason,
@@ -134,9 +147,9 @@ export const rebuild = internalMutation({
       .paginate({ numItems: PAGE, cursor: args.cursor })
     const sorter = await createSorter(ctx, args.profileId)
     for (const job of page.page) {
-      const terms = termsOf(job, (await descriptionOf(ctx, job._id)) || (job.description ?? ''))
-      if (JSON.stringify(terms) !== JSON.stringify(job.terms)) await ctx.db.patch(job._id, { terms })
-      await sorter.sort({ ...job, terms }, { quiet: true })
+      const read = readText(job, (await descriptionOf(ctx, job._id)) || (job.description ?? ''))
+      if (Object.keys(read).length) await ctx.db.patch(job._id, read)
+      await sorter.sort({ ...job, ...read }, { quiet: true })
     }
     await sorter.flush()
     if (!page.isDone) {
@@ -160,6 +173,115 @@ export const rebuild = internalMutation({
     const top = best.filter((row) => deservesAlert(row, settings))
     await insertAlert(ctx, { kind: 'resume', text: activationText(counts, top), jobIds: top.map((row) => row.jobId) })
     await markAlerted(ctx, top.filter((row) => !row.alertedAt))
+    return null
+  },
+})
+
+// --- Reviews -----------------------------------------------------------------
+
+/** What Claude has to read, a few offers at a time. Only reads the offers it returns. */
+export const reviewQueue = query({
+  args: { profileId: v.string(), limit: v.number() },
+  handler: async (ctx, { profileId, limit }) => {
+    const doneToday = await reviewsToday(ctx, profileId)
+    const { reviewEnabled } = await settingsOf(ctx, profileId)
+    const count = reviewEnabled ? Math.min(clamp(limit, REVIEW_BATCH, REVIEW_BATCH), REVIEWS_PER_DAY - doneToday) : 0
+    const rows =
+      count > 0
+        ? await ctx.db
+            .query('matches')
+            .withIndex('by_review', (q) => q.eq('profileId', profileId).gt('reviewRank', 0))
+            .order('desc')
+            .take(count)
+        : []
+    return {
+      offers: await Promise.all(
+        rows.map(async (row) => ({
+          jobId: row.jobId,
+          hash: row.hash ?? '',
+          company: row.company,
+          title: row.title,
+          location: row.location,
+          contractKind: row.contractKind,
+          sector: sourceDirectory.find((source) => source.key === row.sourceKey)?.sector ?? null,
+          channel: row.channel,
+          description: await descriptionOf(ctx, row.jobId),
+          ruleScore: row.ruleScore ?? row.score,
+          fit: row.fit,
+          fitReason: row.fitReason,
+        })),
+      ),
+      waiting: (await pipelineState(ctx, profileId))?.toReview ?? 0,
+      doneToday,
+      dailyMax: REVIEWS_PER_DAY,
+    }
+  },
+})
+
+/** What Claude said. Safe to send twice: an offer already read, changed or sorted since is left alone. */
+export const saveReviews = mutation({
+  args: {
+    profileId: v.string(),
+    reviews: v.array(
+      v.object({
+        jobId: v.string(),
+        hash: v.string(),
+        score: v.number(),
+        reason: v.string(),
+        datesQuote: v.optional(v.string()),
+        datesFit: v.optional(v.union(v.literal('colle'), v.literal('ne_colle_pas'))),
+      }),
+    ),
+  },
+  handler: async (ctx, { profileId, reviews }) => {
+    if (reviews.length > REVIEW_BATCH) throw new Error(`${REVIEW_BATCH} avis au plus à la fois`)
+    const sorter = await createSorter(ctx, profileId)
+    if (!sorter.active) throw new Error('Ce profil n’a pas de disponibilités réglées')
+    const rowOf = async (jobId: Id<'jobs'>) =>
+      await ctx.db.query('matches').withIndex('by_profile_job', (q) => q.eq('profileId', profileId).eq('jobId', jobId)).unique()
+    const before = await reviewsToday(ctx, profileId)
+    const saved: Id<'jobs'>[] = []
+    for (const review of reviews) {
+      if (before + saved.length >= REVIEWS_PER_DAY) break
+      if (!Number.isInteger(review.score) || review.score < 0 || review.score > 100) continue
+      const jobId = ctx.db.normalizeId('jobs', review.jobId)
+      const job = jobId && (await ctx.db.get(jobId))
+      const row = job && (await rowOf(job._id))
+      if (!row || row.triage !== 'nouveau' || row.hash !== review.hash || row.review?.hash === review.hash) continue
+      const quoted = review.datesFit ? quotedDates(review, job.title, await descriptionOf(ctx, job._id)) : null
+      const dates = quoted && { ...quoted, fitBefore: row.fit }
+      const { score, hash } = review
+      await sorter.sort(job, { review: { score, hash, reason: review.reason.replace(/\s+/g, ' ').trim().slice(0, 160), at: Date.now(), ...dates } })
+      saved.push(job._id)
+    }
+    await sorter.flush()
+    if (!saved.length) return { saved: 0 }
+    await countReviews(ctx, profileId, before + saved.length)
+    const rows = await Promise.all(saved.map(rowOf))
+    await ring(ctx, rows.filter((row) => row !== null).filter((row) => row.pending === 'avis'))
+    return { saved: saved.length }
+  },
+})
+
+/** The threshold of offers outside the dates changed: which of them Claude has to read. */
+export const refreshReviews = internalMutation({
+  args: { profileId: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { profileId, cursor }) => {
+    const settings = await settingsOf(ctx, profileId)
+    const page = await ctx.db
+      .query('matches')
+      .withIndex('by_view', (q) => q.eq('profileId', profileId).eq('view', 'hors_dates'))
+      .paginate({ numItems: 50, cursor })
+    let change = 0
+    for (const row of page.page) {
+      const rank = reviewRank(row, settings)
+      if (rank === row.reviewRank) continue
+      change += Number(rank !== undefined) - Number(row.reviewRank !== undefined)
+      await ctx.db.patch(row._id, { reviewRank: rank })
+    }
+    const state = change ? await pipelineState(ctx, profileId) : null
+    if (state) await ctx.db.patch(state._id, { toReview: Math.max(0, (state.toReview ?? 0) + change) })
+    if (!page.isDone) await ctx.scheduler.runAfter(100, internal.pipeline.refreshReviews, { profileId, cursor: page.continueCursor })
     return null
   },
 })
@@ -288,16 +410,21 @@ export const saveAlertSettings = mutation({
     quietStart: v.optional(v.string()),
     quietEnd: v.optional(v.string()),
     phoneEnabled: v.optional(v.boolean()),
+    reviewEnabled: v.optional(v.boolean()),
   },
   handler: async (ctx, { profileId, ...changes }) => {
     if (!(await loadProfiles(ctx)).some((profile) => profile.id === profileId)) throw new Error('Profil introuvable')
     const given = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined))
-    const settings = { ...(await settingsOf(ctx, profileId)), ...given }
+    const before = await settingsOf(ctx, profileId)
+    const settings = { ...before, ...given }
     checkSettings(settings)
     const stored = await storedSettings(ctx, profileId)
     const values = { ...settings, updatedAt: Date.now() }
     if (stored) await ctx.db.patch(stored._id, values)
     else await ctx.db.insert('alertSettings', { profileId, ...values })
+    if (settings.outOfDatesEnabled !== before.outOfDatesEnabled || settings.outOfDatesMinScore !== before.outOfDatesMinScore) {
+      await ctx.scheduler.runAfter(0, internal.pipeline.refreshReviews, { profileId, cursor: null })
+    }
     return null
   },
 })

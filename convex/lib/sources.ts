@@ -77,6 +77,16 @@ export function displayCompany(job: { company: string; sourceKey: string }) {
   return brand(job.company).includes(brand(source.split(/[ /·]/)[0] ?? source)) ? job.company : `${source} · ${job.company}`
 }
 
+const FINANCE_SECTORS = /banque|asset management|assurance/i
+const financeSources = new Set(sourceDirectory.filter((source) => FINANCE_SECTORS.test(source.sector)).map((source) => source.key))
+/** Offers of LinkedIn only say the name of the company. */
+const FINANCE_NAMES =
+  /\b(?:banques?|bank(?:ing)?|assurances?|insurance|asset management|bnp|bpce|natixis|societe generale|credit (?:agricole|mutuel|lyonnais)|caisse d.epargne|lcl|hsbc|amundi|goldman sachs|j\.?p\.? ?morgan\w*|morgan stanley|lazard|rothschild|barclays|axa|allianz|generali|groupama|maif|macif|matmut|covea|cnp|scor)\b/
+
+export function isFinanceEmployer({ sourceKey, company }: { sourceKey: string; company: string }) {
+  return sourceNames[sourceKey] ? financeSources.has(sourceKey) : FINANCE_NAMES.test(brand(company))
+}
+
 /** Finance and consulting: read more often, and first at equal priority. */
 const PREFERRED_SECTORS = /banque|asset management|conseil|assurance/i
 export const preferredSources = sourceDirectory.filter((source) => PREFERRED_SECTORS.test(source.sector)).map((source) => source.key)

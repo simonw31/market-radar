@@ -14,6 +14,8 @@ export type AlertSettings = {
   quietStart: string
   quietEnd: string
   phoneEnabled: boolean
+  /** Claude, on the Mac, reads the best offers again. */
+  reviewEnabled: boolean
 }
 
 export const DEFAULT_ALERTS: AlertSettings = {
@@ -23,6 +25,7 @@ export const DEFAULT_ALERTS: AlertSettings = {
   quietStart: '22:00',
   quietEnd: '07:00',
   phoneEnabled: true,
+  reviewEnabled: true,
 }
 
 export async function storedSettings(ctx: QueryCtx, profileId: string) {
@@ -32,8 +35,8 @@ export async function storedSettings(ctx: QueryCtx, profileId: string) {
 export async function alertSettings(ctx: QueryCtx, profileId: string): Promise<AlertSettings> {
   const stored = await storedSettings(ctx, profileId)
   if (!stored) return DEFAULT_ALERTS
-  const { minScore, outOfDatesEnabled, outOfDatesMinScore, quietStart, quietEnd, phoneEnabled } = stored
-  return { minScore, outOfDatesEnabled, outOfDatesMinScore, quietStart, quietEnd, phoneEnabled }
+  const { minScore, outOfDatesEnabled, outOfDatesMinScore, quietStart, quietEnd, phoneEnabled, reviewEnabled = DEFAULT_ALERTS.reviewEnabled } = stored
+  return { minScore, outOfDatesEnabled, outOfDatesMinScore, quietStart, quietEnd, phoneEnabled, reviewEnabled }
 }
 
 /** Alerts go to one phone and one Mac: the first profile that has dates decides when they may ring. */
@@ -48,9 +51,9 @@ export const quietOf = (settings: AlertSettings): Quiet => ({ start: minutes(set
 /** Read in a job alert email: no description, so the title alone gives the score (68 at most on real offers). */
 export const fromMail = (offer: { channel: string }) => offer.channel !== 'site'
 
-export function deservesAlert(offer: { fit: string; score: number; channel: string }, settings: AlertSettings) {
-  // 60 % of the threshold (75 gives 45), and only when the dates may fit.
-  if (fromMail(offer)) return offer.fit !== 'ne_colle_pas' && offer.score * 5 >= settings.minScore * 3
+export function deservesAlert(offer: { fit: string; score: number; channel: string; review?: unknown }, settings: AlertSettings) {
+  // Only when the dates may fit, and at 60 % of the threshold (75 gives 45) unless Claude gave the score.
+  if (fromMail(offer)) return offer.fit !== 'ne_colle_pas' && offer.score * 5 >= settings.minScore * (offer.review ? 5 : 3)
   if (offer.fit !== 'ne_colle_pas') return offer.score >= settings.minScore
   return settings.outOfDatesEnabled && offer.score >= Math.max(settings.minScore, settings.outOfDatesMinScore)
 }

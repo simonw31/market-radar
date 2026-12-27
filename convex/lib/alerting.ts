@@ -3,6 +3,7 @@ import type { MutationCtx } from '../_generated/server'
 import { digestText, offerText, replyText, sortOffers } from './alertText'
 import { fromMail, quietOf, sharedSettings } from './alertSettings'
 import { isQuiet, nextLoud } from './clock'
+import { REVIEW_WAIT, reviewsExpected, withoutAlert } from './reviews'
 
 type Text = { title: string; body: string; url: string | undefined; links: Array<{ label: string; url: string }> }
 
@@ -46,7 +47,9 @@ export async function markAlerted(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
   const now = Date.now()
   for (const jobId of new Set(rows.map((row) => row.jobId))) {
     for (const row of await ctx.db.query('matches').withIndex('by_job', (q) => q.eq('jobId', jobId)).collect()) {
-      if (row.pending || !row.alertedAt) await ctx.db.patch(row._id, { pending: undefined, alertedAt: row.alertedAt ?? now })
+      if (row.pending || !row.alertedAt) {
+        await ctx.db.patch(row._id, { pending: undefined, waitUntil: undefined, alertedAt: row.alertedAt ?? now, reviewRank: withoutAlert(row.reviewRank) })
+      }
     }
   }
 }
@@ -82,8 +85,18 @@ export async function alertOffers(ctx: MutationCtx, rows: Array<Doc<'matches'>>)
   await markAlerted(ctx, offers)
 }
 
+/** Offers ready to be announced: those of the preferred area ring now, the rest waits for the hourly digest. */
+export async function ring(ctx: MutationCtx, rows: Array<Doc<'matches'>>) {
+  if (!rows.length) return
+  const instant = isQuiet(Date.now(), quietOf(await sharedSettings(ctx))) ? [] : rows.filter(ringsAtOnce)
+  for (const row of rows) if (!instant.includes(row)) await ctx.db.patch(row._id, { pending: 'groupe', waitUntil: undefined })
+  const offers = uniqueOffers(instant)
+  if (offers.length > MAX_INSTANT) await alertOffers(ctx, offers)
+  else for (const offer of offers) await alertOffers(ctx, [offer])
+}
+
 /**
- * A run of `sourceKey` just succeeded: offers of the preferred area ring now, the rest waits for the hourly digest.
+ * A run of `sourceKey` just succeeded: its new offers ring, or first wait a little for Claude's opinion.
  * `silent` source (first run, or back after 48 h): everything waits for one summary.
  */
 export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silent: boolean) {
@@ -91,13 +104,18 @@ export async function settleNewOffers(ctx: MutationCtx, sourceKey: string, silen
     .query('matches')
     .withIndex('by_pending', (q) => q.eq('pending', 'collecte').eq('sourceKey', sourceKey))
     .collect()
-  if (!rows.length) return
-  const instant = !silent && !isQuiet(Date.now(), quietOf(await sharedSettings(ctx))) ? rows.filter(ringsAtOnce) : []
-  const waiting = rows.filter((row) => !instant.includes(row))
-  for (const row of waiting) await ctx.db.patch(row._id, { pending: silent ? 'resume' : 'groupe' })
-  const offers = uniqueOffers(instant)
-  if (offers.length > MAX_INSTANT) await alertOffers(ctx, offers)
-  else for (const offer of offers) await alertOffers(ctx, [offer])
+  const expected = new Map<string, boolean>()
+  const ready = []
+  for (const row of rows) {
+    if (silent) {
+      await ctx.db.patch(row._id, { pending: 'resume' })
+      continue
+    }
+    if (!expected.has(row.profileId)) expected.set(row.profileId, await reviewsExpected(ctx, row.profileId))
+    if (row.reviewRank !== undefined && expected.get(row.profileId)) await ctx.db.patch(row._id, { pending: 'avis', waitUntil: Date.now() + REVIEW_WAIT })
+    else ready.push(row)
+  }
+  await ring(ctx, ready)
 }
 
 /** A recruiter answered. At night, replies share one alert for the morning. */

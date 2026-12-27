@@ -1,7 +1,7 @@
-// Descriptions are stored short. What decides whether an offer fits (length, start) is often
+// Descriptions are stored whole, except the very long ones. What decides whether an offer fits (length, start) is often
 // written at the very end: those passages are kept.
 
-const MAX = 3500
+const MAX = 12_000
 const MAX_TAIL = 500
 const USEFUL =
   /dur[ée]e|duration|\d ?(?:mois|months?|semaines|weeks)\b|\b(?:six|trois|quatre|cinq|douze|three|four|five|twelve)[ -](?:mois|months?)\b|d[ée]but\w* (?:souhait|pr[ée]vu|du|en|:)|d[ée]marrage|date de d[ée]but|start(?:ing)? date|[àa] partir d|d[èe]s que possible|fin d.[ée]tudes|c[ée]sure|\bPFE\b|derni[èe]re ann[ée]e|summer|\b20(?:2[6-9]|3\d)\b/gi
