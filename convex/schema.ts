@@ -362,6 +362,10 @@ export default defineSchema({
     quietEnd: v.string(),
     phoneEnabled: v.boolean(),
     reviewEnabled: v.optional(v.boolean()),
+    // Threshold of the offers Claude has not read.
+    unreviewedMinScore: v.optional(v.number()),
+    // Last time a threshold went down: offers stored before that day are not news.
+    loweredAt: v.optional(v.number()),
     updatedAt: v.number(),
   }).index('by_profile', ['profileId']),
   // Last hourly digest and last health alert.

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { api, internal } from '../convex/_generated/api'
+import { DEFAULT_ALERTS, deservesAlert } from '../convex/lib/alertSettings'
 import { fingerprint } from '../convex/lib/phoneLinks'
 import { REVIEWS_PER_DAY, textHash } from '../convex/lib/reviews'
 import { compileProfile } from '../convex/lib/scoring'
-import { availabilities, database, HOUR, MINUTE, MORNING, offer, profile, PROFILE, second, type Database } from './convex'
+import { availabilities, database, DAY, HOUR, MINUTE, MORNING, offer, profile, PROFILE, second, type Database } from './convex'
 
 let db: Database
 
@@ -429,6 +430,131 @@ describe('alertes et relecture', () => {
     const saved = await db.query(api.settings.get, {})
     assert.deepEqual([saved.profiles[0]?.targetKeywords, saved.profiles[0]?.email], [['data', 'middle office', 'global markets'], profile.email])
     await assert.rejects(criteria({ weights: { tech: 0, market: 0, fit: 0 } }), /Pondérations/)
+  })
+})
+
+describe('seuil des offres pas relues', () => {
+  const count = async () => (await alerts()).length
+  /** Later, once every hourly group has gone. */
+  const later = async (time: number) => {
+    at(time)
+    await tick()
+    return await count()
+  }
+  // 70 for the rules.
+  const waits = second('a')
+
+  it('compare chaque note à son seuil', () => {
+    const values = { ...DEFAULT_ALERTS, minScore: 60, unreviewedMinScore: 75, outOfDatesMinScore: 65 }
+    const rings = (score: number, review: boolean, fit = 'colle', channel = 'site') => deservesAlert({ score, fit, channel, review: review || undefined }, values)
+    assert.deepEqual([rings(59, true), rings(60, true), rings(74, false), rings(75, false)], [false, true, false, true])
+    assert.deepEqual([rings(44, false, 'a_verifier', 'linkedin'), rings(45, false, 'a_verifier', 'linkedin')], [false, true])
+    assert.deepEqual([rings(59, true, 'a_verifier', 'linkedin'), rings(60, true, 'a_verifier', 'linkedin')], [false, true])
+    // Outside the dates: the higher of the two thresholds.
+    assert.deepEqual([rings(64, true, 'ne_colle_pas'), rings(65, true, 'ne_colle_pas')], [false, true])
+    assert.deepEqual([rings(74, false, 'ne_colle_pas'), rings(75, false, 'ne_colle_pas')], [false, true])
+  })
+
+  it('applique 75 aux réglages enregistrés avant ce seuil', async () => {
+    await settings({ minScore: 60 })
+    await db.run(async (ctx) => {
+      const stored = await ctx.db.query('alertSettings').first()
+      if (stored) await ctx.db.patch(stored._id, { unreviewedMinScore: undefined })
+    })
+    const { unreviewedMinScore, minScore } = await db.query(api.pipeline.alertSettings, { profileId: PROFILE })
+    assert.deepEqual([minScore, unreviewedMinScore], [60, 75])
+    at(START + 5 * MINUTE)
+    await collect([waits])
+    assert.equal(await later(START + 2 * HOUR), 0)
+    await collect([waits, second('b', { techScore: 4, marketScore: 3 })])
+    assert.equal(await later(START + 4 * HOUR), 1)
+  })
+
+  it('se tait Mac éteint, puis sonne une fois quand Claude la lit', async () => {
+    await settings({ minScore: 60 })
+    at(START + 5 * MINUTE)
+    await collect([waits])
+    assert.equal((await find(`${good} a`))?.score, 70)
+    assert.equal(await later(START + 2 * HOUR), 0)
+    await mac()
+    await save(`${good} a`, { score: 65 })
+    assert.equal(await count(), 1)
+    await collect([second('a', { description: 'Stage de 3 mois à partir du 1er juin 2027, à Paris.' })])
+    await save(`${good} a`, { score: 95 })
+    assert.equal(await later(START + 5 * HOUR), 1)
+  })
+
+  it('sonne le lendemain quand la limite du jour était atteinte', async () => {
+    await settings({ minScore: 60 })
+    await db.run(async (ctx) => {
+      const today = await ctx.db.query('reviewDays').first()
+      if (today) await ctx.db.patch(today._id, { done: REVIEWS_PER_DAY })
+    })
+    at(START + MINUTE)
+    await collect([waits])
+    assert.deepEqual(await save(`${good} a`, { score: 70 }), { saved: 0 })
+    assert.equal(await later(START + 2 * HOUR), 0)
+    at(START + DAY)
+    await collect([waits])
+    assert.deepEqual((await queue()).offers.map((item) => item.title), [`${good} a`])
+    await save(`${good} a`, { score: 70 })
+    assert.equal(await count(), 1)
+    assert.equal(await later(START + DAY + 2 * HOUR), 1)
+  })
+
+  it('décide seul après 3 minutes sans avis', async () => {
+    await settings({ minScore: 60 })
+    at(START + MINUTE)
+    await mac()
+    await collect([waits, offer('haute')])
+    assert.equal(await count(), 0)
+    assert.equal(await later(START + 4 * MINUTE), 1)
+    assert.deepEqual((await alerts())[0]?.jobIds, [(await find(`${good} haute`))?.jobId])
+    assert.equal(await later(START + 3 * HOUR), 1)
+  })
+
+  it('se tait pour une offre triée puis remise dans la liste', async () => {
+    await settings({ minScore: 60 })
+    at(START + MINUTE)
+    await collect([waits])
+    const jobId = (await find(`${good} a`))?.jobId ?? ''
+    for (const decision of ['ecarte', 'nouveau'] as const) await db.mutation(api.pipeline.triage, { profileId: PROFILE, jobId, decision })
+    assert.deepEqual(await save(`${good} a`, { score: 95 }), { saved: 1 })
+    assert.equal(await later(START + 2 * HOUR), 0)
+  })
+
+  it('ne fait sonner aucune offre connue quand un seuil baisse, même si l’annonce change', async () => {
+    await settings({ minScore: 90, unreviewedMinScore: 90 })
+    at(START + MINUTE)
+    await collect([waits, second('lue'), second('tard', late)])
+    await db.mutation(api.offerMails.record, { jobs: [mail('m', { title: 'Stage Data mail' })] })
+    await save(`${good} lue`, { score: 70 })
+    at(START + 2 * MINUTE)
+    await settings({ minScore: 60, unreviewedMinScore: 60, outOfDatesMinScore: 60 })
+    await scheduled()
+    const changed = { description: 'Stage de 3 mois à partir du 1er juin 2027, à Paris.' }
+    at(START + 3 * MINUTE)
+    await collect([second('a', changed), second('lue', changed), second('tard', { description: 'Stage de 6 mois à partir de février 2027.' })])
+    await db.mutation(api.offerMails.record, { jobs: [mail('m', { title: 'Stage Data mail', location: 'Lyon' })] })
+    assert.equal(await later(START + 2 * HOUR), 0)
+    // Read again after the change: still known.
+    await save(`${good} lue`, { score: 95 })
+    // Outside the dates, Claude only reads it because the threshold went down.
+    assert.deepEqual(await save(`${good} tard`, { score: 95 }), { saved: 1 })
+    assert.equal(await later(START + 4 * HOUR), 0)
+    // Never read before: the opinion of Claude is news. A new offer rings as usual.
+    await save(`${good} a`, { score: 65 })
+    assert.equal(await count(), 1)
+    await collect([second('a', changed), second('lue', changed), second('neuve')])
+    assert.equal(await later(START + 6 * HOUR), 2)
+  })
+
+  it('ne rend muette aucune offre quand un seuil monte ou qu’un autre réglage change', async () => {
+    await collect([second('a', { techScore: 1, marketScore: 1, title: 'Stage Data évolue' })])
+    at(START + MINUTE)
+    await settings({ minScore: 80, quietStart: '23:00', reviewEnabled: false })
+    await collect([offer('a', { title: 'Stage Data évolue' })])
+    assert.equal(await later(START + 2 * HOUR), 1)
   })
 })
 

@@ -184,7 +184,7 @@ describe('offres lues par mail', () => {
     const low = { techScore: 2, marketScore: 2, fitScore: 1, totalScore: 46 }
     const known = () => offer('deja', { title: 'Stage Analyste Conformité' })
     const from = async (time: number) => (await db.query(api.pipeline.alerts, { after: time })).filter((alert) => alert.kind !== 'sante')
-    const minScore = (value: number) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, minScore: value })
+    const minScore = (value: number) => db.mutation(api.pipeline.saveAlertSettings, { profileId: PROFILE, unreviewedMinScore: value })
     const START = MORNING + 3 * HOUR
 
     // The first emails are gathered in one summary: they are over here.
@@ -195,9 +195,9 @@ describe('offres lues par mail', () => {
       at(START)
     })
 
-    it('compare à 60 % du seuil général', () => {
-      const mail = (score: number, minScore: number, fit = 'a_verifier', channel = 'linkedin') =>
-        deservesAlert({ score, fit, channel }, { ...DEFAULT_ALERTS, minScore, outOfDatesMinScore: 0 })
+    it('compare à 60 % du seuil des offres pas relues', () => {
+      const mail = (score: number, unreviewedMinScore: number, fit = 'a_verifier', channel = 'linkedin') =>
+        deservesAlert({ score, fit, channel }, { ...DEFAULT_ALERTS, unreviewedMinScore, outOfDatesMinScore: 0 })
       assert.deepEqual([mail(45, 75), mail(44, 75), mail(45, 75, 'colle', 'mail'), mail(45, 75, 'colle', 'site')], [true, false, true, false])
       assert.deepEqual([mail(48, 80), mail(47, 80)], [true, false])
       assert.equal(mail(100, 75, 'ne_colle_pas'), false)

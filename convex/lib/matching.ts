@@ -1,7 +1,7 @@
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { alertSettings, deservesAlert, fromMail, type AlertSettings } from './alertSettings'
+import { alertSettings, deservesAlert, fromMail, storedSettings, type AlertSettings } from './alertSettings'
 import { loadProfiles, type RadarProfile } from './profiles'
 import { reviewRank, textHash, wasCut, type Review } from './reviews'
 import { classifyFit, readTerms, type Availability } from './schedule'
@@ -168,8 +168,11 @@ export function describeOffer(job: Doc<'jobs'>, profile: RadarProfile, compiled 
 export async function createSorter(ctx: MutationCtx, only?: string) {
   const profiles = (await loadProfiles(ctx))
     .filter((profile) => usesPipeline(profile) && (!only || profile.id === only))
-    .map((profile) => ({ profile, settings: null as AlertSettings | null, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS }, toReview: 0 }))
-  for (const item of profiles) item.settings = await alertSettings(ctx, item.profile.id)
+    .map((profile) => ({ profile, settings: null as AlertSettings | null, loweredAt: 0, compiled: compileProfile(profile, sourceNames), deltas: { ...NO_COUNTS }, toReview: 0 }))
+  for (const item of profiles) {
+    item.settings = await alertSettings(ctx, item.profile.id)
+    item.loweredAt = (await storedSettings(ctx, item.profile.id))?.loweredAt ?? 0
+  }
   const states = new Map<string, Doc<'pipelineStates'> | null>()
   const stateFor = async (profileId: string) => {
     if (!states.has(profileId)) states.set(profileId, await pipelineState(ctx, profileId))
@@ -191,7 +194,7 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
     async sort(job: Doc<'jobs'>, options: { quiet?: boolean; decision?: string; review?: Omit<Review, 'availabilities'> } = {}) {
       const now = Date.now()
       for (const item of profiles) {
-        const { profile, settings, compiled, deltas } = item
+        const { profile, settings, loweredAt, compiled, deltas } = item
         const existing = await ctx.db
           .query('matches')
           .withIndex('by_profile_job', (q) => q.eq('profileId', profile.id).eq('jobId', job._id))
@@ -216,7 +219,10 @@ export async function createSorter(ctx: MutationCtx, only?: string) {
         const wanted = (view === 'a_trier' || view === 'hors_dates') && settings !== null && deservesAlert(offer, settings)
         if (!wanted) pending = undefined
         else if (!alertedAt && !pending) {
-          if (options.review && !known) pending = 'avis'
+          // Stored before a threshold went down: only a first review can still make it ring.
+          const old = job._creationTime <= loweredAt
+          if (options.review && !known && !existing?.triagedAt && !(old && existing?.review)) pending = 'avis'
+          else if (old && !options.decision) pending = undefined
           // Known from an email: silent, and not marked, so that the company's site can still announce it.
           else if (fromMail(offer) && (existing || options.quiet) && !options.decision) pending = undefined
           else if (options.quiet || options.decision || options.review || !(await isNews(job, profile.id))) alertedAt = now

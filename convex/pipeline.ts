@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
 import { deleteFiles, MAX_FILES, MAX_TOTAL_BYTES } from './drafts'
 import { insertAlert, markAlerted, ring } from './lib/alerting'
-import { alertSettings as settingsOf, checkSettings, deservesAlert, storedSettings } from './lib/alertSettings'
+import { alertSettings as settingsOf, checkSettings, deservesAlert, isLowered, storedSettings } from './lib/alertSettings'
 import { activationText, webUrl } from './lib/alertText'
 import { EMAIL_PATTERN } from './lib/application'
 import { isMacOnline, macSeen } from './lib/mac'
@@ -263,7 +263,10 @@ export const saveReviews = mutation({
   },
 })
 
-/** The threshold of offers outside the dates changed: which of them Claude has to read. */
+/**
+ * The threshold of offers outside the dates changed: which of them Claude has to read.
+ * Read only because of that change, they never ring.
+ */
 export const refreshReviews = internalMutation({
   args: { profileId: v.string(), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, { profileId, cursor }) => {
@@ -277,7 +280,7 @@ export const refreshReviews = internalMutation({
       const rank = reviewRank(row, settings)
       if (rank === row.reviewRank) continue
       change += Number(rank !== undefined) - Number(row.reviewRank !== undefined)
-      await ctx.db.patch(row._id, { reviewRank: rank })
+      await ctx.db.patch(row._id, { reviewRank: rank, ...(row.reviewRank === undefined ? { known: true } : {}) })
     }
     const state = change ? await pipelineState(ctx, profileId) : null
     if (state) await ctx.db.patch(state._id, { toReview: Math.max(0, (state.toReview ?? 0) + change) })
@@ -405,6 +408,7 @@ export const saveAlertSettings = mutation({
   args: {
     profileId: v.string(),
     minScore: v.optional(v.number()),
+    unreviewedMinScore: v.optional(v.number()),
     outOfDatesEnabled: v.optional(v.boolean()),
     outOfDatesMinScore: v.optional(v.number()),
     quietStart: v.optional(v.string()),
@@ -419,7 +423,8 @@ export const saveAlertSettings = mutation({
     const settings = { ...before, ...given }
     checkSettings(settings)
     const stored = await storedSettings(ctx, profileId)
-    const values = { ...settings, updatedAt: Date.now() }
+    const now = Date.now()
+    const values = { ...settings, updatedAt: now, ...(isLowered(before, settings) ? { loweredAt: now } : {}) }
     if (stored) await ctx.db.patch(stored._id, values)
     else await ctx.db.insert('alertSettings', { profileId, ...values })
     if (settings.outOfDatesEnabled !== before.outOfDatesEnabled || settings.outOfDatesMinScore !== before.outOfDatesMinScore) {
