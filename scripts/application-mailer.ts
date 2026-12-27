@@ -3,6 +3,7 @@ import nodemailer from 'nodemailer'
 import { api } from '../convex/_generated/api'
 import type { Id } from '../convex/_generated/dataModel'
 import { attachmentName } from '../convex/lib/application'
+import { download } from './download'
 import { smtpConfiguration } from './report-email'
 
 type SendTask = {
@@ -15,19 +16,6 @@ type SendTask = {
   body: string
   cvUrl: string
   letterUrl: string
-}
-
-/** Storage URLs use the public origin; inside Docker go through the service name. */
-async function download(url: string) {
-  const target = new URL(url)
-  if (process.env.CONVEX_URL) {
-    const internal = new URL(process.env.CONVEX_URL)
-    target.protocol = internal.protocol
-    target.host = internal.host
-  }
-  const response = await fetch(target, { signal: AbortSignal.timeout(30_000) })
-  if (!response.ok) throw new Error(`PDF introuvable (HTTP ${response.status})`)
-  return Buffer.from(await response.arrayBuffer())
 }
 
 /**

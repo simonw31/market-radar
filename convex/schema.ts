@@ -413,6 +413,28 @@ export default defineSchema({
     status: v.string(),
     message: v.string(),
   }).index('by_request_at', ['requestId', 'at']),
+  // Emails to put in the drafts folder of the person's mailbox. Never sent.
+  drafts: defineTable({
+    clientId: v.string(),
+    trackingClientId: v.string(),
+    to: v.string(),
+    subject: v.string(),
+    // Emptied, with the files, once the draft is in the mailbox.
+    body: v.string(),
+    attachments: v.array(v.object({ storageId: v.id('_storage'), filename: v.string() })),
+    // en_attente | pret | erreur
+    status: v.string(),
+    error: v.optional(v.string()),
+    openUrl: v.optional(v.string()),
+    attempts: v.number(),
+    // Next attempt. Absent when there is nothing left to do.
+    nextAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_client', ['clientId'])
+    .index('by_next', ['nextAt'])
+    .index('by_status_created', ['status', 'createdAt']),
   systemStatus: defineTable({
     key: v.string(),
     workerSeenAt: v.number(),

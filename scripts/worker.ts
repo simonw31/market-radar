@@ -7,6 +7,7 @@ import { sendApplication } from './application-mailer'
 import { setCollectionProfiles } from './collection-policy'
 import { pdfToText, structureCv } from './cv-extract'
 import { checkInbox, credentials, inboxWatchEnabled } from './inbox-watcher'
+import { depositDraft, PermanentError } from './mail-draft'
 import { checkOfferMails, offerMailsEnabled, offerMailSources } from './offer-mails'
 import { sendWeeklyReport, smtpConfiguration } from './report-email'
 import { phoneConfigured, pushToPhone } from './phone'
@@ -354,6 +355,28 @@ async function alertsTick() {
   }
 }
 
+/** Puts one email in the drafts folder of the mailbox. Sending it stays a human gesture. */
+let drafting = false
+async function draftTick() {
+  if (drafting) return
+  drafting = true
+  try {
+    const draft = await client.mutation(api.drafts.claim, {})
+    if (!draft) return
+    try {
+      const { openUrl } = await depositDraft(draft, credentials())
+      await client.mutation(api.drafts.done, { id: draft.id, openUrl })
+      console.log('Brouillon déposé dans la messagerie')
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      console.error('Dépôt du brouillon en échec', reason)
+      await client.mutation(api.drafts.failed, { id: draft.id, error: reason, final: error instanceof PermanentError })
+    }
+  } finally {
+    drafting = false
+  }
+}
+
 /** One light question instead of five mutations: the database is asked to act only when needed. */
 let stuckSeenAt = 0
 async function workTick() {
@@ -363,6 +386,7 @@ async function workTick() {
   if (retake) stuckSeenAt = Date.now()
   const report = (label: string) => (error: unknown) => console.error(label, error)
   if (work.scan) void manualScanTick().catch(report('Manual scan failed'))
+  if (work.draftAt && work.draftAt <= Date.now()) void draftTick().catch(report('Draft failed'))
   if (work.send || retake) void sendTick().catch(report('Application send failed'))
   // These three share the local model: whoever comes first takes it, the others wait their turn.
   if (work.application || retake) await applicationTick().catch(report('Application build failed'))
@@ -392,6 +416,7 @@ setInterval(() => void heartbeat().catch((error) => console.error('Heartbeat fai
 await heartbeat()
 setInterval(() => void workTick().catch((error) => console.error('Recherche de travail en échec', error instanceof Error ? error.message : error)), 4000)
 every(60_000, 'Alertes en échec', alertsTick)
+every(24 * 60 * 60 * 1000, 'Nettoyage des brouillons en échec', async () => void (await client.mutation(api.drafts.clean, {})))
 if (fastCollect) {
   scheduler.start(Date.now(), await client.query(api.sources.pace, {}))
   every(5_000, 'Collecte rapide en échec', roundsTick)
