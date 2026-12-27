@@ -6,7 +6,8 @@ import { buildApplication } from './application-builder'
 import { sendApplication } from './application-mailer'
 import { setCollectionProfiles } from './collection-policy'
 import { pdfToText, structureCv } from './cv-extract'
-import { checkInbox, inboxWatchEnabled } from './inbox-watcher'
+import { checkInbox, credentials, inboxWatchEnabled } from './inbox-watcher'
+import { checkOfferMails, offerMailsEnabled, offerMailSources } from './offer-mails'
 import { sendWeeklyReport, smtpConfiguration } from './report-email'
 import { phoneConfigured, pushToPhone } from './phone'
 import { createScheduler, paceFromEnv } from './scheduler'
@@ -205,8 +206,26 @@ async function inboxTick() {
     const reason = error instanceof Error ? error.message : String(error)
     console.error('Lecture de la boîte mail en échec', reason)
     await client.mutation(api.tracking.saveMailState, { lastError: reason.slice(0, 300) }).catch(() => {})
+  }
+  try {
+    if (offerMailsEnabled()) await offerMailsTick()
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error('Lecture des alertes emploi en échec', reason)
+    await client.mutation(api.offerMails.saveState, { lastError: reason.slice(0, 300) }).catch(() => {})
   } finally {
     inboxRunning = false
+  }
+}
+
+let expiredAt = 0
+async function offerMailsTick() {
+  const { mails, offers, added, unread } = await checkOfferMails(client, credentials())
+  if (mails) console.log(`Alertes emploi : ${mails} mail(s), ${offers} offre(s) lue(s), ${added} nouvelle(s)`)
+  if (unread.length) console.warn(`Alertes emploi : format non reconnu pour ${unread.length} mail(s) de ${[...new Set(unread)].join(', ')}`)
+  if (Date.now() - expiredAt > 24 * 60 * 60 * 1000) {
+    expiredAt = Date.now()
+    await client.mutation(api.offerMails.expire, { sourceKeys: offerMailSources })
   }
 }
 

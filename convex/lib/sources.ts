@@ -61,6 +61,9 @@ export const sourceDirectory: Array<{ key: string; name: string; sector: string;
 
 export const sourceNames: Record<string, string> = Object.fromEntries(sourceDirectory.map((source) => [source.key, source.name]))
 
+/** Also names what is not a career site. */
+export const sourceLabel = (key: string) => sourceNames[key] ?? (key === 'linkedin' ? 'LinkedIn' : key)
+
 const brand = (value: string) =>
   value
     .normalize('NFD')
